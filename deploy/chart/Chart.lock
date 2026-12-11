@@ -1,0 +1,27 @@
+dependencies:
+- name: grafana
+  repository: https://grafana.github.io/helm-charts
+  version: 7.3.12
+- name: mimir-distributed
+  repository: https://grafana.github.io/helm-charts
+  version: 5.8.0
+- name: loki
+  repository: oci://ghcr.io/grafana-community/helm-charts
+  version: 18.3.0
+- name: tempo
+  repository: https://grafana.github.io/helm-charts
+  version: 1.24.4
+- name: pyroscope
+  repository: https://grafana.github.io/helm-charts
+  version: 2.1.0
+- name: alloy
+  repository: https://grafana.github.io/helm-charts
+  version: 0.12.6
+- name: kube-state-metrics
+  repository: https://prometheus-community.github.io/helm-charts
+  version: 5.37.0
+- name: prometheus-node-exporter
+  repository: https://prometheus-community.github.io/helm-charts
+  version: 4.52.1
+digest: sha256:ac1512f966b74b580d970f9393ba6c8cbc02a9118b3ef19add43286b05d874be
+generated: "2026-07-15T09:07:24.985759+04:00"

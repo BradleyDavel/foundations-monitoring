@@ -1,0 +1,20 @@
+helmDefaults:
+  wait: true
+  waitForJobs: true
+  timeout: 900
+  atomic: false
+  skipDeps: true
+
+releases:
+  - name: monitoring
+    namespace: monitoring
+    chart: ./deploy/chart
+    createNamespace: true
+    values:
+      - './deploy/chart/region/{{ env "REGION" | default "uk" }}.yaml'
+      - ./deploy/chart/values.yaml
+    setTemplate:
+      - name: central.enabled
+        value: '{{ index (dict "central" "true" "spoke" "false") (env "MODE" | default "central") | required "MODE must be central or spoke" }}'
+      - name: remote.enabled
+        value: '{{ eq (env "MODE" | default "central") "spoke" }}'

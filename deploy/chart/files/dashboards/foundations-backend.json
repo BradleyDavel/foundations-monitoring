@@ -1,0 +1,533 @@
+{
+  "title": "Foundations — Backend Services",
+  "uid": "foundations-backend",
+  "description": "Node.js runtime, HTTP traffic, GC, memory, event loop lag, and log analysis for all backend services",
+  "tags": ["foundations", "backend", "nodejs", "runtime", "production"],
+  "editable": true,
+  "schemaVersion": 39,
+  "style": "dark",
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "version": 1,
+  "graphTooltip": 1,
+  "fiscalYearStartMonth": 0,
+  "weekStart": "",
+  "links": [
+    { "title": "Auth Service",   "url": "/d/foundations-auth",           "type": "link", "icon": "dashboard", "targetBlank": false },
+    { "title": "Infrastructure", "url": "/d/foundations-infrastructure", "type": "link", "icon": "dashboard", "targetBlank": false },
+    { "title": "Frontend",       "url": "/d/foundations-frontend",       "type": "link", "icon": "dashboard", "targetBlank": false },
+    { "title": "Traces",         "url": "/d/foundations-traces",         "type": "link", "icon": "dashboard", "targetBlank": false },
+    { "title": "Logs Explorer",  "url": "/d/sadlil-loki-apps-dashboard", "type": "link", "icon": "dashboard", "targetBlank": false }
+  ],
+  "annotations": {
+    "list": [{ "builtIn": 1, "datasource": { "type": "grafana", "uid": "-- Grafana --" }, "enable": true, "hide": true, "iconColor": "rgba(0,211,255,1)", "name": "Annotations & Alerts", "type": "dashboard" }]
+  },
+  "templating": {
+    "list": [
+      {
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "datasource": {
+          "type": "prometheus",
+          "uid": "prometheus"
+        },
+        "definition": "label_values(up{job=\"foundations-services\"}, cluster)",
+        "hide": 0,
+        "includeAll": true,
+        "allValue": ".+",
+        "label": "Cluster",
+        "multi": false,
+        "name": "cluster",
+        "options": [],
+        "query": "label_values(up{job=\"foundations-services\"}, cluster)",
+        "refresh": 2,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "tagValuesQuery": "",
+        "tagsQuery": "",
+        "type": "query",
+        "useTags": false
+      },
+      {
+        "name": "service",
+        "label": "Service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(up{job=\"foundations-services\", cluster=~\"$cluster\"}, service)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "hide": 0,
+        "options": [],
+        "current": {}
+      },
+      {
+        "name": "search",
+        "label": "Log Search",
+        "type": "textbox",
+        "query": "",
+        "current": { "text": "", "value": "" },
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1, "type": "row", "title": "Service Fleet Status",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
+    },
+    {
+      "id": 2, "type": "stat",
+      "title": "Services Up",
+      "description": "Number of backend services currently reachable by Prometheus scraping. Target: 9/9.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "options": { "colorMode": "background", "graphMode": "none", "justifyMode": "center", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "yellow", "value": 7 }, { "color": "green", "value": 9 }] } } },
+      "targets": [{ "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum(up{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"})", "legendFormat": "services up", "refId": "A" }]
+    },
+    {
+      "id": 3, "type": "stat",
+      "title": "Max Heap Utilisation",
+      "description": "Highest heap used/total ratio across selected services. Above 85% risks OOM and increased GC pressure.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
+      "options": { "colorMode": "background", "graphMode": "area", "justifyMode": "center", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "fieldConfig": { "defaults": { "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.75 }, { "color": "red", "value": 0.90 }] } } },
+      "targets": [{ "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "max(nodejs_heap_size_used_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"} / nodejs_heap_size_total_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"})", "legendFormat": "heap %", "refId": "A" }]
+    },
+    {
+      "id": 4, "type": "stat",
+      "title": "Max Event Loop Lag P99",
+      "description": "Worst-case P99 event loop lag across all selected services. Values >50ms indicate blocking synchronous work. >100ms is critical.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
+      "options": { "colorMode": "background", "graphMode": "area", "justifyMode": "center", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "fieldConfig": { "defaults": { "unit": "s", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.05 }, { "color": "red", "value": 0.1 }] } } },
+      "targets": [{ "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "max(nodejs_eventloop_lag_p99_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"})", "legendFormat": "p99 lag", "refId": "A" }]
+    },
+    {
+      "id": 5, "type": "stat",
+      "title": "Max RSS Memory",
+      "description": "Largest resident set size (total process memory in RAM) across selected services.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
+      "options": { "colorMode": "background", "graphMode": "area", "justifyMode": "center", "orientation": "auto", "reduceOptions": { "calcs": ["lastNotNull"], "fields": "", "values": false }, "textMode": "auto" },
+      "fieldConfig": { "defaults": { "unit": "bytes", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 536870912 }, { "color": "red", "value": 1073741824 }] } } },
+      "targets": [{ "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "max(process_resident_memory_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"})", "legendFormat": "max RSS", "refId": "A" }]
+    },
+    {
+      "id": 6, "type": "stat",
+      "title": "Backend Error Logs",
+      "description": "Total error-level log lines emitted by backend services in the selected time window.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
+      "options": { "colorMode": "background", "graphMode": "area", "justifyMode": "center", "orientation": "auto", "reduceOptions": { "calcs": ["sum"], "fields": "", "values": false }, "textMode": "auto" },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 1 }, { "color": "red", "value": 10 }] } } },
+      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum(count_over_time({job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level=\"error\"}[$__range]))", "queryType": "instant", "refId": "A" }]
+    },
+    {
+      "id": 7, "type": "stat",
+      "title": "Backend Warn Logs",
+      "description": "Total warn-level log lines in the selected time window. Sustained warnings often precede errors.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
+      "options": { "colorMode": "background", "graphMode": "area", "justifyMode": "center", "orientation": "auto", "reduceOptions": { "calcs": ["sum"], "fields": "", "values": false }, "textMode": "auto" },
+      "fieldConfig": { "defaults": { "unit": "short", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 5 }, { "color": "red", "value": 50 }] } } },
+      "targets": [{ "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum(count_over_time({job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level=\"warn\"}[$__range]))", "queryType": "instant", "refId": "A" }]
+    },
+
+    {
+      "id": 10, "type": "row", "title": "Node.js Runtime — Memory",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 }
+    },
+    {
+      "id": 11, "type": "timeseries",
+      "title": "Heap Used vs Heap Total",
+      "description": "V8 heap: used bytes (solid) vs heap total (dashed). When used consistently approaches total, consider increasing --max-old-space-size or investigate leaks.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 6 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 10, "gradientMode": "opacity" }, "unit": "bytes" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_heap_size_used_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} used", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_heap_size_total_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} total", "refId": "B" }
+      ]
+    },
+    {
+      "id": 12, "type": "timeseries",
+      "title": "Resident Set Size (RSS) — Total Process Memory",
+      "description": "Total process memory footprint including heap, stack, native code, and Node.js runtime overhead. Growing RSS without growing heap indicates native memory leaks.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 6 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "bytes" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "process_resident_memory_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 13, "type": "timeseries",
+      "title": "External Memory (Buffers, C++ Objects)",
+      "description": "Memory allocated outside V8 heap — Buffers, net sockets, zlib streams. Unexpectedly high values indicate native addon or Buffer leaks.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 15 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "bytes" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_external_memory_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 14, "type": "timeseries",
+      "title": "Heap Utilisation %",
+      "description": "used/total ratio per service. Threshold: yellow=75%, red=90%. A steadily rising ratio between restarts is the primary signal of a heap memory leak.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 15 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 15, "gradientMode": "opacity" }, "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.75 }, { "color": "red", "value": 0.90 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_heap_size_used_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"} / nodejs_heap_size_total_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+
+    {
+      "id": 20, "type": "row", "title": "Node.js Runtime — CPU & Event Loop",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 23 }
+    },
+    {
+      "id": 21, "type": "timeseries",
+      "title": "CPU Usage Rate (% of 1 core)",
+      "description": "CPU consumption as fraction of a single CPU core. 1.0 = 100% of one core. Values >0.8 sustained mean the process is CPU-bound and may need horizontal scaling.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 24 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 12, "gradientMode": "opacity" }, "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.7 }, { "color": "red", "value": 0.9 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "rate(process_cpu_seconds_total{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}[2m])", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 22, "type": "timeseries",
+      "title": "Event Loop Lag — P50 / P90 / P99",
+      "description": "Latency added to all async operations by blocked synchronous work. P99 > 50ms = degraded; >100ms = critical. Common causes: heavy JSON parsing, crypto, sync fs ops, CPU-intensive loops.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 24 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "s", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.05 }, { "color": "red", "value": 0.1 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_p50_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} p50", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_p90_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} p90", "refId": "B" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_p99_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} p99", "refId": "C" }
+      ]
+    },
+    {
+      "id": 23, "type": "timeseries",
+      "title": "Event Loop Lag — Min / Mean / Max / StdDev",
+      "description": "Statistical distribution of event loop delay. A high stddev indicates bursty blocking — look for periodic heavy work such as scheduled cron tasks or batch processing.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 33 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 5, "gradientMode": "opacity" }, "unit": "s" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_min_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} min", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_mean_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} mean", "refId": "B" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_max_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} max", "refId": "C" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_eventloop_lag_stddev_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} stddev", "refId": "D" }
+      ]
+    },
+    {
+      "id": 24, "type": "timeseries",
+      "title": "Process Uptime",
+      "description": "Seconds since process start. Unexpected resets indicate crashes or container restarts. Correlate with error log spikes.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 33 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 5 }, "unit": "s" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "time() - process_start_time_seconds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+
+    {
+      "id": 30, "type": "row", "title": "Garbage Collection",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 41 }
+    },
+    {
+      "id": 31, "type": "timeseries",
+      "title": "GC Time Spent — by Type",
+      "description": "Fraction of wall time spent in GC, broken down by kind. Major (full) GC pauses block the event loop and cause latency spikes. Sustained >5% GC time is a concern.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 42 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 15, "gradientMode": "opacity" }, "unit": "percentunit" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "rate(nodejs_gc_duration_seconds_sum{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}[2m])", "legendFormat": "{{service}} [{{kind}}]", "refId": "A" }
+      ]
+    },
+    {
+      "id": 32, "type": "timeseries",
+      "title": "GC Collection Frequency — Cycles/s",
+      "description": "Number of GC cycles per second by type. High major GC frequency with growing heap is the classic memory leak signature.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 42 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 10, "gradientMode": "opacity" }, "unit": "ops" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "rate(nodejs_gc_duration_seconds_count{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}[2m])", "legendFormat": "{{service}} [{{kind}}]", "refId": "A" }
+      ]
+    },
+    {
+      "id": 33, "type": "timeseries",
+      "title": "Average GC Pause Duration",
+      "description": "Mean duration per GC pause (sum/count). Major GC pauses >50ms will cause visible request latency spikes. Correlate with event loop lag P99.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 51 },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "s" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "rate(nodejs_gc_duration_seconds_sum{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}[2m]) / rate(nodejs_gc_duration_seconds_count{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}[2m]) > 0", "legendFormat": "{{service}} [{{kind}}] avg pause", "refId": "A" }
+      ]
+    },
+
+    {
+      "id": 40, "type": "row", "title": "System Resources — FDs, Handles, Heap Spaces",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 59 }
+    },
+    {
+      "id": 41, "type": "timeseries",
+      "title": "Open File Descriptors",
+      "description": "Number of open file descriptors per service. Each open socket, file, and pipe consumes one FD. Unexpected growth without corresponding request load increase may indicate FD leaks.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 60 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "short" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "process_open_fds{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 42, "type": "timeseries",
+      "title": "Active Handles (libuv)",
+      "description": "Active libuv handles: timers, TCP sockets, UDP sockets, pipes. Continuously growing handles without corresponding load increase indicates connection or timer leaks.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 60 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "short" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_active_handles_total{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} handles", "refId": "A" },
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_active_requests_total{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} requests", "refId": "B" }
+      ]
+    },
+    {
+      "id": 43, "type": "timeseries",
+      "title": "Heap Space Breakdown",
+      "description": "V8 heap space utilisation by area: new space (young gen), old space (long-lived), code space, map space, large object space. Useful for diagnosing specific allocation patterns.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 60 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "bytes" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "nodejs_heap_space_size_used_bytes{job=\"foundations-services\", cluster=~\"$cluster\", service=~\"$service\"}", "legendFormat": "{{service}} [{{space}}]", "refId": "A" }
+      ]
+    },
+
+    {
+      "id": 50, "type": "row",
+      "title": "HTTP Traffic — from Tempo span metrics",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 68 }
+    },
+    {
+      "id": 51, "type": "timeseries",
+      "title": "HTTP Request Rate — by Service",
+      "description": "Requests per second derived from Tempo span metrics for server spans. This uses tracing data, so it works without express-prom-bundle HTTP middleware on /metrics.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 8, "x": 0, "y": 69 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "reqps" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m]))", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 52, "type": "timeseries",
+      "title": "HTTP 4xx Client Errors — by Service",
+      "description": "Rate of traced server spans with HTTP response status code in the 4xx range. Requires the HTTP status code span attribute to be present.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 8, "x": 8, "y": 69 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 15, "gradientMode": "opacity" }, "unit": "reqps", "color": { "mode": "fixed", "fixedColor": "orange" } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\", http_response_status_code=~\"4..\"}[2m])) or sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])) * 0", "legendFormat": "{{service}} 4xx", "refId": "A" }
+      ]
+    },
+    {
+      "id": 53, "type": "timeseries",
+      "title": "HTTP 5xx Server Errors — by Service",
+      "description": "Rate of traced server spans with HTTP response status code in the 5xx range. Any sustained 5xx rate in production is a critical incident indicator. Correlate with error logs and traces.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 9, "w": 8, "x": 16, "y": 69 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 20, "gradientMode": "opacity" }, "unit": "reqps", "color": { "mode": "fixed", "fixedColor": "red" }, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "red", "value": 0.01 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\", http_response_status_code=~\"5..\"}[2m])) or sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])) * 0", "legendFormat": "{{service}} 5xx", "refId": "A" }
+      ]
+    },
+    {
+      "id": 54, "type": "timeseries",
+      "title": "HTTP Latency — P50",
+      "description": "Median response time. Above 200ms consistently indicates a performance issue at typical load.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 78 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "s" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "histogram_quantile(0.50, sum by(le, service) (rate(traces_spanmetrics_latency_bucket{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])))", "legendFormat": "{{service}} p50", "refId": "A" }
+      ]
+    },
+    {
+      "id": 55, "type": "timeseries",
+      "title": "HTTP Latency — P95",
+      "description": "95th percentile response time. Represents the experience of users at the high end of the distribution. Above 500ms is a common SLA breach threshold.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 78 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "s", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.5 }, { "color": "red", "value": 1.0 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "histogram_quantile(0.95, sum by(le, service) (rate(traces_spanmetrics_latency_bucket{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])))", "legendFormat": "{{service}} p95", "refId": "A" }
+      ]
+    },
+    {
+      "id": 56, "type": "timeseries",
+      "title": "HTTP Latency — P99",
+      "description": "99th percentile response time (worst-case for 1 in 100 requests). Above 1s is a critical signal. Correlate with event loop lag — high EL lag directly causes high P99.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 78 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 8, "gradientMode": "opacity" }, "unit": "s", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 1.0 }, { "color": "red", "value": 3.0 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "histogram_quantile(0.99, sum by(le, service) (rate(traces_spanmetrics_latency_bucket{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[2m])))", "legendFormat": "{{service}} p99", "refId": "A" }
+      ]
+    },
+    {
+      "id": 57, "type": "timeseries",
+      "title": "HTTP Request Rate — by Route (Top Routes)",
+      "description": "Requests per second broken down by traced server span name. For HTTP server spans this is normally method + route/path.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 86 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 5 }, "unit": "reqps" } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "topk(10, sum by(service, span_name) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[5m])))", "legendFormat": "{{service}} {{span_name}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 58, "type": "timeseries",
+      "title": "HTTP Error % — by Service (5xx / total)",
+      "description": "5xx response rate divided by total traced server request rate. Used for SLI/SLO tracking once HTTP response status code dimensions are present.",
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 86 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["mean", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 15, "gradientMode": "opacity" }, "unit": "percentunit", "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "yellow", "value": 0.001 }, { "color": "red", "value": 0.01 }] } } },
+      "targets": [
+        { "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "(sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\", http_response_status_code=~\"5..\"}[5m])) or sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[5m])) * 0) / sum by(service) (rate(traces_spanmetrics_calls_total{cluster=~\"$cluster\", service=~\"$service\", span_kind=\"SPAN_KIND_SERVER\"}[5m]))", "legendFormat": "{{service}} error %", "refId": "A" }
+      ]
+    },
+
+    {
+      "id": 60, "type": "row", "title": "Application Logs — Loki",
+      "collapsed": false, "gridPos": { "h": 1, "w": 24, "x": 0, "y": 94 }
+    },
+    {
+      "id": 61, "type": "timeseries",
+      "title": "Log Rate — by Service & Level",
+      "description": "Log lines per second colour-coded by service and level. A sudden spike in error or warn lines from a specific service is the primary alerting signal for application issues.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 95 },
+      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum", "max", "last"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 12, "gradientMode": "opacity" }, "unit": "short" } },
+      "targets": [
+        { "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum by(service, level) (count_over_time({job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level!=\"\"}[$__interval]))", "queryType": "range", "legendFormat": "{{service}} [{{level}}]", "refId": "A" }
+      ]
+    },
+    {
+      "id": 62, "type": "timeseries",
+      "title": "Error Log Rate — per Service (Trend)",
+      "description": "Error log rate per service. Any non-zero baseline in production warrants investigation. Sustained error rate indicates an unhandled exception path or downstream dependency failure.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 104 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 20, "gradientMode": "opacity" }, "unit": "short", "color": { "mode": "palette-classic" } } },
+      "targets": [
+        { "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum by(service) (count_over_time({job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level=\"error\"}[$__interval]))", "queryType": "range", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 63, "type": "timeseries",
+      "title": "Warn Log Rate — per Service (Trend)",
+      "description": "Warning log rate per service. Sustained warning volume often precedes error spikes. Common warning patterns: slow queries, retry storms, cache misses, rate limiting.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 104 },
+      "options": { "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum", "max"] }, "tooltip": { "mode": "multi", "sort": "desc" } },
+      "fieldConfig": { "defaults": { "custom": { "lineInterpolation": "smooth", "fillOpacity": 12, "gradientMode": "opacity" }, "unit": "short", "color": { "mode": "fixed", "fixedColor": "orange" } } },
+      "targets": [
+        { "datasource": { "type": "loki", "uid": "loki" }, "expr": "sum by(service) (count_over_time({job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level=\"warn\"}[$__interval]))", "queryType": "range", "legendFormat": "{{service}}", "refId": "A" }
+      ]
+    },
+    {
+      "id": 64, "type": "logs",
+      "title": "Live Log Stream — $service",
+      "description": "Real-time log stream for selected services. Use Log Search variable to filter by any keyword. JSON fields are automatically parsed and shown in the detail panel.",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 20, "w": 24, "x": 0, "y": 112 },
+      "options": { "dedupStrategy": "none", "enableLogDetails": true, "prettifyLogMessage": true, "showCommonLabels": false, "showLabels": true, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": false },
+      "targets": [
+        { "datasource": { "type": "loki", "uid": "loki" }, "expr": "{job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\"} |~ \"(?i)$search\"", "queryType": "range", "refId": "A" }
+      ]
+    },
+
+    {
+      "id": 70, "type": "row", "title": "Error Stream — All Selected Services",
+      "collapsed": true,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 132 },
+      "panels": [
+        {
+          "id": 71, "type": "logs",
+          "title": "Error Logs — $service",
+          "description": "Only error-level logs from selected services. Sorted newest-first. Expand any entry to see full JSON context including stack traces, request IDs, and correlation data.",
+          "datasource": { "type": "loki", "uid": "loki" },
+          "gridPos": { "h": 18, "w": 24, "x": 0, "y": 133 },
+          "options": { "dedupStrategy": "none", "enableLogDetails": true, "prettifyLogMessage": true, "showCommonLabels": false, "showLabels": true, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": false },
+          "targets": [
+            { "datasource": { "type": "loki", "uid": "loki" }, "expr": "{job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level=\"error\"} |~ \"(?i)$search\"", "queryType": "range", "refId": "A" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 80, "type": "row", "title": "Warn Stream — All Selected Services",
+      "collapsed": true,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 151 },
+      "panels": [
+        {
+          "id": 81, "type": "logs",
+          "title": "Warn Logs — $service",
+          "datasource": { "type": "loki", "uid": "loki" },
+          "gridPos": { "h": 16, "w": 24, "x": 0, "y": 152 },
+          "options": { "dedupStrategy": "none", "enableLogDetails": true, "prettifyLogMessage": true, "showCommonLabels": false, "showLabels": true, "showTime": true, "sortOrder": "Descending", "wrapLogMessage": false },
+          "targets": [
+            { "datasource": { "type": "loki", "uid": "loki" }, "expr": "{job=\"docker\", cluster=~\"$cluster\", category=\"backend\", service=~\"$service\", level=\"warn\"} |~ \"(?i)$search\"", "queryType": "range", "refId": "A" }
+          ]
+        }
+      ]
+    }
+  ]
+}

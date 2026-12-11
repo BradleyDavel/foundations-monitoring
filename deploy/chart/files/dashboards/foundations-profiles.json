@@ -1,0 +1,205 @@
+{
+  "title": "Foundations — Profiles",
+  "uid": "foundations-profiles",
+  "description": "Continuous profiling via Pyroscope. Use this to inspect CPU, wall time, and memory hotspots by service.",
+  "tags": ["foundations", "profiles", "pyroscope"],
+  "editable": true,
+  "schemaVersion": 39,
+  "style": "dark",
+  "refresh": "30s",
+  "time": { "from": "now-30m", "to": "now" },
+  "timepicker": {},
+  "timezone": "browser",
+  "version": 1,
+  "graphTooltip": 1,
+  "fiscalYearStartMonth": 0,
+  "weekStart": "",
+  "links": [
+    {
+      "title": "Explore profiles",
+      "url": "/explore?left=%7B%22datasource%22:%22pyroscope%22%7D",
+      "type": "link",
+      "icon": "external link",
+      "targetBlank": false
+    },
+    {
+      "title": "Traces",
+      "url": "/d/foundations-traces",
+      "type": "link",
+      "icon": "dashboard",
+      "targetBlank": false
+    }
+  ],
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0,211,255,1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "label": "Cluster",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(kube_deployment_status_replicas{cluster=~\"foundations-cluster-.*\",namespace=~\"app|auth\",deployment=~\".*-service\"}, cluster)",
+        "query": {
+          "query": "label_values(kube_deployment_status_replicas{cluster=~\"foundations-cluster-.*\",namespace=~\"app|auth\",deployment=~\".*-service\"}, cluster)",
+          "refId": "PrometheusClusterVariable"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": false,
+        "includeAll": true,
+        "allValue": "foundations-cluster-.*",
+        "hide": 0,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "service",
+        "label": "Service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "definition": "label_values(kube_deployment_status_replicas{cluster=~\"$cluster\",namespace=~\"app|auth\",deployment=~\".*-service\"}, deployment)",
+        "query": {
+          "query": "label_values(kube_deployment_status_replicas{cluster=~\"$cluster\",namespace=~\"app|auth\",deployment=~\".*-service\"}, deployment)",
+          "refId": "PrometheusServiceVariable"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "hide": 0,
+        "options": [],
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "profile_type",
+        "label": "Profile Type",
+        "type": "custom",
+        "query": "wall:wall:nanoseconds:wall:nanoseconds,wall:samples:count:wall:nanoseconds,memory:inuse_space:bytes:inuse_space:bytes,memory:inuse_objects:count:inuse_space:bytes",
+        "options": [
+          {
+            "selected": true,
+            "text": "Wall time",
+            "value": "wall:wall:nanoseconds:wall:nanoseconds"
+          },
+          {
+            "selected": false,
+            "text": "Wall samples",
+            "value": "wall:samples:count:wall:nanoseconds"
+          },
+          {
+            "selected": false,
+            "text": "Memory bytes",
+            "value": "memory:inuse_space:bytes:inuse_space:bytes"
+          },
+          {
+            "selected": false,
+            "text": "Memory objects",
+            "value": "memory:inuse_objects:count:inuse_space:bytes"
+          }
+        ],
+        "current": {
+          "selected": true,
+          "text": "Wall time",
+          "value": "wall:wall:nanoseconds:wall:nanoseconds"
+        },
+        "multi": false,
+        "includeAll": false,
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Continuous Profiles",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
+    },
+    {
+      "id": 2,
+      "type": "text",
+      "title": "How to read this",
+      "gridPos": { "h": 4, "w": 24, "x": 0, "y": 1 },
+      "options": {
+        "mode": "markdown",
+        "content": "This dashboard reads continuous profiles from Pyroscope. Pick a cluster, service and profile type, then use the flamegraph to find where the service spends time or allocates memory. Wider blocks mean more time or memory. Click a block to zoom into that call path."
+      }
+    },
+    {
+      "id": 3,
+      "type": "flamegraph",
+      "title": "Flamegraph — $cluster / $service / $profile_type",
+      "description": "Primary profile view from Pyroscope. Use Wall time for runtime hotspots and Memory bytes/objects for allocation pressure.",
+      "datasource": { "type": "grafana-pyroscope-datasource", "uid": "pyroscope" },
+      "gridPos": { "h": 18, "w": 24, "x": 0, "y": 5 },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "collapsing": true,
+        "colorScheme": "value",
+        "legend": false,
+        "tooltip": true
+      },
+      "targets": [
+        {
+          "datasource": { "type": "grafana-pyroscope-datasource", "uid": "pyroscope" },
+          "labelSelector": "{cluster=~\"${cluster:regex}\",service_name=~\"${service:regex}\",__profile_type__=\"$profile_type\"}",
+          "profileTypeId": "$profile_type",
+          "queryType": "profile",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "row",
+      "title": "Quick selectors",
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 23 }
+    },
+    {
+      "id": 5,
+      "type": "text",
+      "title": "Useful profile types",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 24 },
+      "options": {
+        "mode": "markdown",
+        "content": "- **Wall time**: where the service spends elapsed runtime.\n- **Wall samples**: sampled call stacks by count.\n- **Memory bytes**: where heap memory is retained.\n- **Memory objects**: object-count pressure rather than byte pressure.\n\nClusters and services are discovered from deployments in the `app` and `auth` namespaces. Profile cluster labels are attached by each cluster's Alloy collector. If a selection has no profile data, the service may not be pushing profiles or may not have emitted profiles in the selected time range."
+      }
+    },
+    {
+      "id": 6,
+      "type": "text",
+      "title": "What this proves",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 24 },
+      "options": {
+        "mode": "markdown",
+        "content": "Profiles answer a different question from logs and traces:\n\n- Logs: **what happened?**\n- Traces: **where did this request go?**\n- Profiles: **where is this service spending CPU/time/memory over time?**\n\nUse this when a service is slow, expensive, memory-heavy, or doing mysterious work even when individual traces look fine."
+      }
+    }
+  ]
+}

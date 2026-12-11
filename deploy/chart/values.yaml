@@ -1,0 +1,525 @@
+# -----------------------------------------------------------------------------
+# SHARED SETTINGS
+# -----------------------------------------------------------------------------
+central:
+  enabled: true
+remote:
+  enabled: false
+global:
+  clusterName: ""
+  accountName: ""
+  environment: ""
+  region: ""
+endpoints:
+  mimirRemoteWriteUrl: http://mimir.internal.foundations.cloud/api/v1/push # e.g. http://mimir.internal.foundations.cloud/api/v1/push
+  lokiPushUrl: http://loki.internal.foundations.cloud/loki/api/v1/push # e.g. http://loki.internal.foundations.cloud/loki/api/v1/push
+  tempoOtlpUrl: http://tempo.internal.foundations.cloud # e.g. http://tempo.internal.foundations.cloud
+  pyroscopeUrl: http://pyroscope.internal.foundations.cloud # e.g. http://pyroscope.internal.foundations.cloud
+appDiscovery:
+  categoryRegex: backend|ai
+profiles:
+  enabled: true
+  receiverPort: 4040
+
+# -----------------------------------------------------------------------------
+# ALERTING
+# -----------------------------------------------------------------------------
+alerting:
+  enabled: true
+  slackWebhook:
+    key: SLACK_WEBHOOK_URL
+  alertmanagerConfig:
+    uploadJob:
+      image: curlimages/curl:8.11.1
+      ttlSecondsAfterFinished: 300
+  mimirRules:
+    enabled: true
+    namespace: kubernetes-workload-health
+    uploadJob:
+      image: curlimages/curl:8.11.1
+      ttlSecondsAfterFinished: 300
+
+# -----------------------------------------------------------------------------
+# EXTERNAL SECRETS
+# -----------------------------------------------------------------------------
+config:
+  secretStore:
+    enabled: true
+    name: aws-secrets
+    service: SecretsManager
+    serviceAccountRef:
+      name: aws-secrets
+      namespace: external-secrets
+
+# -----------------------------------------------------------------------------
+# KUBE-STATE-METRICS
+# -----------------------------------------------------------------------------
+kube-state-metrics:
+  enabled: true
+  prometheus:
+    monitor:
+      enabled: false
+      
+# -----------------------------------------------------------------------------
+# PROMETHEUS NODE EXPORTER
+# -----------------------------------------------------------------------------
+prometheus-node-exporter:
+  enabled: true
+  prometheus:
+    monitor:
+      enabled: false
+
+# -----------------------------------------------------------------------------
+# ALLOY
+# -----------------------------------------------------------------------------
+# Alloy scrapes the shared cluster itself (kube-state-metrics, node-exporter, app pods)
+# and writes directly to in-cluster Mimir/Loki (no cross-cluster hop)
+alloy:
+  enabled: true
+  fullnameOverride: alloy
+  serviceMonitor:
+    enabled: false
+  controller:
+    type: deployment
+    replicas: 1
+  alloy:
+    stabilityLevel: public-preview
+    resources:
+      limits:
+        cpu: 500m
+        memory: 1Gi
+      requests:
+        cpu: 100m
+        memory: 256Mi
+    extraPorts:
+      - name: otlp-grpc
+        port: 4317
+        targetPort: 4317
+        protocol: TCP
+      - name: otlp-http
+        port: 4318
+        targetPort: 4318
+        protocol: TCP
+      - name: pyroscope-http
+        port: 4040
+        targetPort: 4040
+        protocol: TCP
+    configMap:
+      create: false
+      name: central-monitoring-alloy-config
+      key: config.alloy
+
+# -----------------------------------------------------------------------------
+# GRAFANA
+# -----------------------------------------------------------------------------
+grafana:
+  enabled: true
+  service:
+    type: ClusterIP
+  serviceAccount:
+    create: true
+    name: grafana
+  admin:
+    userKey: GRAFANA_ADMIN_USER
+    passwordKey: GRAFANA_ADMIN_PASSWORD
+  persistence:
+    enabled: true
+    type: pvc
+    accessModes:
+      - ReadWriteOnce
+    size: 1Gi
+    annotations:
+      helm.sh/resource-policy: keep
+  deploymentStrategy:
+    type: Recreate
+  envValueFrom:
+    GRAFANA_SSO_CLIENT_SECRET:
+      secretKeyRef:
+        key: GRAFANA_SSO_CLIENT_SECRET
+  grafana.ini:
+    server:
+      domain: grafana.internal.foundations.cloud
+      root_url: https://grafana.internal.foundations.cloud
+    security:
+      cookie_secure: true
+    auth.generic_oauth:
+      enabled: true
+      name: GitHub
+      allow_sign_up: true
+      auto_login: false
+      client_id: grafana-sso
+      client_secret: $__env{GRAFANA_SSO_CLIENT_SECRET}
+      scopes: openid profile email groups offline_access
+      auth_url: https://sso.internal.foundations.cloud/auth
+      token_url: https://sso.internal.foundations.cloud/token
+      api_url: https://sso.internal.foundations.cloud/userinfo
+      use_pkce: true
+      use_refresh_token: true
+      groups_attribute_path: groups
+      allowed_groups: Foundations:development-team Foundations:qa-team Foundations:platform-team
+      role_attribute_path: contains(groups[*], 'Foundations:platform-team') && 'Admin' || contains(groups[*], 'Foundations:development-team') && 'Viewer' || contains(groups[*], 'Foundations:qa-team') && 'Viewer' || 'None'
+      role_attribute_strict: true
+      skip_org_role_sync: false
+  datasources:
+    datasources.yaml:
+      apiVersion: 1
+      datasources:
+        - name: Prometheus
+          uid: prometheus
+          type: prometheus
+          url: http://central-monitoring-mimir-nginx.monitoring.svc.cluster.local/prometheus
+          access: proxy
+          isDefault: true
+        - name: Loki
+          uid: loki
+          type: loki
+          url: http://central-monitoring-loki-gateway.monitoring.svc.cluster.local
+          access: proxy
+        - name: Tempo
+          uid: tempo
+          type: tempo
+          url: http://central-monitoring-tempo.monitoring.svc.cluster.local:3200
+          access: proxy
+          jsonData:
+            tracesToLogsV2:
+              datasourceUid: loki
+            lokiSearch:
+              datasourceUid: loki
+            serviceMap:
+              datasourceUid: prometheus
+        - name: Pyroscope
+          uid: pyroscope
+          type: grafana-pyroscope-datasource
+          url: http://pyroscope.monitoring.svc.cluster.local:4040
+          access: proxy
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: foundations
+          orgId: 1
+          folder: Foundations
+          type: file
+          disableDeletion: false
+          updateIntervalSeconds: 30
+          allowUiUpdates: true
+          options:
+            path: /var/lib/grafana/dashboards/foundations
+  dashboardsConfigMaps:
+    foundations: grafana-foundations-dashboards
+
+# -----------------------------------------------------------------------------
+# MIMIR
+# -----------------------------------------------------------------------------
+mimir-distributed:
+  # "Small" scale profile: single replica for all components
+  minio:
+    enabled: false
+  serviceAccount:
+    create: true
+    name: mimir
+    annotations: {}
+  mimir:
+    structuredConfig:
+      common:
+        storage:
+          backend: s3
+          s3: {}
+      blocks_storage:
+        backend: s3
+        storage_prefix: blocks
+        s3: {}
+      alertmanager_storage:
+        backend: s3
+        storage_prefix: alertmanager
+        s3: {}
+      ruler_storage:
+        backend: s3
+        storage_prefix: ruler
+        s3: {}
+      ruler:
+        enable_api: true
+      ingester:
+        ring:
+          replication_factor: 1
+      limits:
+        ingestion_rate: 100000
+        ingestion_burst_size: 1000000
+        max_global_series_per_user: 1000000
+  # Scale to 1 replica each
+  ingester:
+    replicas: 1
+    zoneAwareReplication:
+      enabled: false
+  querier:
+    replicas: 1
+  query_frontend:
+    replicas: 1
+  query_scheduler:
+    replicas: 1
+  ruler:
+    replicas: 1
+  distributor:
+    replicas: 1
+  compactor:
+    replicas: 1
+  store_gateway:
+    replicas: 1
+    zoneAwareReplication:
+      enabled: false
+  overrides_exporter:
+    enabled: false
+  metaMonitoring:
+    serviceMonitor:
+      enabled: false
+
+# -----------------------------------------------------------------------------
+# LOKI
+# -----------------------------------------------------------------------------
+loki:
+  fullnameOverride: central-monitoring-loki
+  deploymentMode: Distributed
+  minio:
+    enabled: false
+  loki:
+    auth_enabled: false
+    commonConfig:
+      replication_factor: 1
+    schemaConfig:
+      configs:
+        # Preserve the existing BoltDB Shipper period for historical queries.
+        - from: "2020-09-07"
+          store: boltdb-shipper
+          object_store: s3
+          schema: v11
+          index:
+            prefix: loki_index_
+            period: 24h
+        # This date must be in the future (UTC) when the migration is deployed.
+        - from: "2026-07-20"
+          store: tsdb
+          object_store: s3
+          schema: v13
+          index:
+            prefix: loki_tsdb_index_
+            period: 24h
+    storage:
+      type: s3
+      s3: {}
+    storage_config:
+      boltdb_shipper:
+        active_index_directory: /var/loki/boltdb-shipper-active
+        cache_location: /var/loki/boltdb-shipper-cache
+        cache_ttl: 168h
+      tsdb_shipper:
+        active_index_directory: /var/loki/tsdb-index
+        cache_location: /var/loki/tsdb-cache
+    compactor:
+      working_directory: /var/loki/compactor
+      compaction_interval: 10m
+      retention_enabled: true
+      retention_delete_delay: 2h
+      retention_delete_worker_count: 50
+      delete_request_store: s3
+    limits_config:
+      # Loki 3 requires TSDB/v13 before structured metadata can be enabled.
+      # Enable this after the TSDB period becomes active.
+      allow_structured_metadata: false
+      retention_period: 2160h
+      retention_stream:
+        - selector: '{env="dev"}'
+          priority: 10
+          period: 336h
+        - selector: '{env="uat"}'
+          priority: 10
+          period: 720h
+        - selector: '{env="prod"}'
+          priority: 10
+          period: 2160h
+        - selector: '{env="shared"}'
+          priority: 10
+          period: 720h
+  serviceAccount:
+    create: true
+    name: loki
+    annotations: {}
+  ingester:
+    replicas: 1
+    zoneAwareReplication:
+      enabled: false
+    persistence:
+      enabled: true
+      claims:
+        - name: data
+          accessModes:
+            - ReadWriteOnce
+          size: 10Gi
+  distributor:
+    replicas: 1
+  querier:
+    replicas: 1
+  queryFrontend:
+    replicas: 1
+  queryScheduler:
+    replicas: 1
+  indexGateway:
+    replicas: 1
+    persistence:
+      enabled: true
+      size: 5Gi
+  compactor:
+    replicas: 1
+    persistence:
+      enabled: true
+      type: pvc
+      claims:
+        - name: data
+          accessModes:
+            - ReadWriteOnce
+          size: 5Gi
+  gateway:
+    replicas: 1
+  ruler:
+    replicas: 0
+  # Disable components belonging to other deployment modes.
+  backend:
+    replicas: 0
+  read:
+    replicas: 0
+  write:
+    replicas: 0
+  singleBinary:
+    replicas: 0
+  # Keep the initial small deployment lean; S3 remains the source of truth.
+  chunksCache:
+    enabled: false
+  resultsCache:
+    enabled: false
+  rollout_operator:
+    enabled: false
+  lokiCanary:
+    enabled: true
+  monitoring:
+    serviceMonitor:
+      enabled: false
+
+# -----------------------------------------------------------------------------
+# TEMPO
+# -----------------------------------------------------------------------------
+tempo:
+  serviceAccount:
+    create: true
+    name: tempo
+    annotations: {}
+  tempo:
+    metricsGenerator:
+      enabled: true
+      remoteWriteUrl: http://central-monitoring-mimir-nginx.monitoring.svc.cluster.local/api/v1/push
+      processor:
+        service_graphs:
+          wait: 10s
+          max_items: 10000
+          dimensions:
+            - cluster
+        span_metrics:
+          enable_target_info: true
+          dimensions:
+            - cluster
+            - env
+            - account
+            - region
+            - http.request.method
+            - http.response.status_code
+            - http.route
+            - url.path
+      registry:
+        collection_interval: 15s
+        external_labels:
+          source: tempo
+    overrides:
+      defaults:
+        metrics_generator:
+          processors:
+            - service-graphs
+            - span-metrics
+    retention: 168h
+    storage:
+      trace:
+        backend: s3
+        s3:
+          prefix: tempotraces
+    receivers:
+      otlp:
+        protocols:
+          http:
+            endpoint: 0.0.0.0:4318
+          grpc:
+            endpoint: 0.0.0.0:4317
+  persistence:
+    enabled: true
+    storageClassName: gp2
+    size: 10Gi
+  serviceMonitor:
+    enabled: false
+    additionalLabels:
+      release: prometheus
+
+# -----------------------------------------------------------------------------
+# PYROSCOPE
+# -----------------------------------------------------------------------------
+pyroscope:
+  pyroscope:
+    fullnameOverride: pyroscope
+    serviceAccount:
+      create: true
+      name: pyroscope
+      annotations: {}
+    structuredConfig:
+      storage:
+        backend: s3
+    persistence:
+      enabled: true
+      size: 10Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 512Mi
+      limits:
+        memory: 2Gi
+  serviceMonitor:
+    enabled: false
+  minio:
+    enabled: false
+  alloy:
+    enabled: false
+  agent:
+    enabled: false
+
+# -----------------------------------------------------------------------------
+# INGRESS
+# -----------------------------------------------------------------------------
+ingress:
+  enabled: true
+  ingressClassName: alb
+  scheme: internal
+  targetType: ip
+  groupName: monitoring-internal
+  listenPorts:
+    - HTTP: 80
+  hosts:
+    mimir: mimir.internal.foundations.cloud
+    loki: loki.internal.foundations.cloud
+    grafana: grafana.internal.foundations.cloud
+    tempo: tempo.internal.foundations.cloud
+    pyroscope: pyroscope.internal.foundations.cloud
+  grafana:
+    listenPorts:
+      - HTTPS: 443
+    healthcheckPath: /api/health
+    successCodes: "200"
+  paths:
+    mimir: /
+    loki: /loki/api/v1/push
+    grafana: /
+    tempo: /
+    pyroscope: /

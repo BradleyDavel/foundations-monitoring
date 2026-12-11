@@ -1,0 +1,188 @@
+{{- if and .Values.central.enabled .Values.ingress.enabled }}
+
+{{- $group := .Values.ingress.groupName | default .Release.Name -}}
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-mimir
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: {{ .Values.ingress.targetType | quote }}
+    alb.ingress.kubernetes.io/listen-ports: {{ .Values.ingress.listenPorts | toJson | quote }}
+    alb.ingress.kubernetes.io/group.name: {{ $group | quote }}
+
+    external-dns.alpha.kubernetes.io/hostname: {{ printf "%s." .Values.ingress.hosts.mimir | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+    - host: {{ .Values.ingress.hosts.mimir | quote }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.paths.mimir | default "/" | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-mimir-nginx
+                port:
+                  number: 80
+
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-loki
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: {{ .Values.ingress.targetType | quote }}
+    alb.ingress.kubernetes.io/listen-ports: {{ .Values.ingress.listenPorts | toJson | quote }}
+    alb.ingress.kubernetes.io/group.name: {{ $group | quote }}
+
+    external-dns.alpha.kubernetes.io/hostname: {{ printf "%s." .Values.ingress.hosts.loki | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+    - host: {{ .Values.ingress.hosts.loki | quote }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.paths.loki | default "/" | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-loki-gateway
+                port:
+                  number: 80
+
+{{- if .Values.ingress.hosts.tempo }}
+---
+# Exposes Tempo OTLP HTTP push endpoint (port 4318) for remote collectors
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-tempo
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: {{ .Values.ingress.targetType | quote }}
+    alb.ingress.kubernetes.io/listen-ports: {{ .Values.ingress.listenPorts | toJson | quote }}
+    alb.ingress.kubernetes.io/group.name: {{ $group | quote }}
+
+    external-dns.alpha.kubernetes.io/hostname: {{ printf "%s." .Values.ingress.hosts.tempo | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+    - host: {{ .Values.ingress.hosts.tempo | quote }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.paths.tempo | default "/" | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-tempo
+                port:
+                  number: 4318
+{{- end }}
+
+{{- if .Values.ingress.hosts.pyroscope }}
+---
+# Exposes Pyroscope HTTP ingest/query API for remote profile collectors
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-pyroscope
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: {{ .Values.ingress.targetType | quote }}
+    alb.ingress.kubernetes.io/listen-ports: {{ .Values.ingress.listenPorts | toJson | quote }}
+    alb.ingress.kubernetes.io/group.name: {{ $group | quote }}
+
+    external-dns.alpha.kubernetes.io/hostname: {{ printf "%s." .Values.ingress.hosts.pyroscope | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+    - host: {{ .Values.ingress.hosts.pyroscope | quote }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.paths.pyroscope | default "/" | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: pyroscope
+                port:
+                  number: {{ .Values.profiles.receiverPort | default 4040 }}
+{{- end }}
+
+{{- if .Values.ingress.hosts.grafana }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-grafana
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: {{ .Values.ingress.targetType | quote }}
+    alb.ingress.kubernetes.io/listen-ports: {{ (.Values.ingress.grafana.listenPorts | default .Values.ingress.listenPorts) | toJson | quote }}
+    alb.ingress.kubernetes.io/group.name: {{ $group | quote }}
+    {{- with .Values.ingress.grafana.certificateArn }}
+    alb.ingress.kubernetes.io/certificate-arn: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.ingress.grafana.healthcheckPath }}
+    alb.ingress.kubernetes.io/healthcheck-path: {{ . | quote }}
+    {{- end }}
+    {{- with .Values.ingress.grafana.successCodes }}
+    alb.ingress.kubernetes.io/success-codes: {{ . | quote }}
+    {{- end }}
+
+    external-dns.alpha.kubernetes.io/hostname: {{ printf "%s." .Values.ingress.hosts.grafana | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+    - host: {{ .Values.ingress.hosts.grafana | quote }}
+      http:
+        paths:
+          - path: {{ .Values.ingress.paths.grafana | default "/" | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ .Release.Name }}-grafana
+                port:
+                  number: 80
+{{- end }}
+
+{{- if .Values.ingress.grafana.legacyHost }}
+---
+# Keep existing bookmarks working while Grafana moves to its TLS endpoint.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}-grafana-legacy
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: {{ .Values.ingress.scheme | quote }}
+    alb.ingress.kubernetes.io/target-type: {{ .Values.ingress.targetType | quote }}
+    alb.ingress.kubernetes.io/listen-ports: {{ .Values.ingress.listenPorts | toJson | quote }}
+    alb.ingress.kubernetes.io/group.name: {{ $group | quote }}
+    alb.ingress.kubernetes.io/actions.redirect-to-grafana: >-
+      {"Type":"redirect","RedirectConfig":{"Protocol":"HTTPS","Host":{{ .Values.ingress.hosts.grafana | quote }},"Port":"443","Path":"/#{path}","Query":"#{query}","StatusCode":"HTTP_301"}}
+    external-dns.alpha.kubernetes.io/hostname: {{ printf "%s." .Values.ingress.grafana.legacyHost | quote }}
+spec:
+  ingressClassName: {{ .Values.ingress.ingressClassName | quote }}
+  rules:
+    - host: {{ .Values.ingress.grafana.legacyHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: redirect-to-grafana
+                port:
+                  name: use-annotation
+{{- end }}
+
+{{- end }}

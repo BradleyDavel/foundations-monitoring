@@ -1,0 +1,174 @@
+{{- if and .Values.central.enabled .Values.alerting.enabled .Values.alerting.mimirRules.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "central-monitoring.fullname" . }}-mimir-alert-rules
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: alert-rules
+data:
+  kubernetes-workload-health.yaml: |
+{{ .Files.Get "files/rules/kubernetes-workload-health.yaml" | indent 4 }}
+{{- end }}
+
+{{- if and .Values.central.enabled .Values.alerting.enabled .Values.alerting.mimirRules.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "central-monitoring.fullname" . }}-mimir-alert-rules-upload
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: alert-rules
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "20"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: {{ .Values.alerting.mimirRules.uploadJob.ttlSecondsAfterFinished | default 300 }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: alert-rules
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: upload-rules
+          image: {{ .Values.alerting.mimirRules.uploadJob.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              namespace="{{ .Values.alerting.mimirRules.namespace }}"
+              ruler_url="http://{{ .Release.Name }}-mimir-nginx.{{ .Release.Namespace }}.svc.cluster.local/prometheus/config/v1/rules/${namespace}"
+
+              for rule_file in /rules/*.yaml; do
+                echo "Uploading Mimir alert rule group ${rule_file} to ${namespace}"
+                curl -fsS \
+                  -X POST \
+                  -H "Content-Type: application/yaml" \
+                  --data-binary "@${rule_file}" \
+                  "${ruler_url}"
+              done
+
+              echo "Current Mimir alert rules in namespace ${namespace}:"
+              curl -fsS "${ruler_url}"
+          volumeMounts:
+            - name: rules
+              mountPath: /rules
+              readOnly: true
+      volumes:
+        - name: rules
+          configMap:
+            name: {{ include "central-monitoring.fullname" . }}-mimir-alert-rules
+{{- end }}
+
+{{- if and .Values.central.enabled .Values.alerting.enabled .Values.alerting.slackWebhook.secretName }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "central-monitoring.fullname" . }}-mimir-alertmanager-config-upload
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: alertmanager-config
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "25"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: {{ .Values.alerting.alertmanagerConfig.uploadJob.ttlSecondsAfterFinished | default 300 }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: alertmanager-config
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: upload-alertmanager-config
+          image: {{ .Values.alerting.alertmanagerConfig.uploadJob.image | default .Values.alerting.mimirRules.uploadJob.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SLACK_WEBHOOK_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.alerting.slackWebhook.secretName | quote }}
+                  key: {{ .Values.alerting.slackWebhook.key | quote }}
+          command:
+            - /bin/sh
+            - -ec
+          args:
+            - |
+              if [ -z "${SLACK_WEBHOOK_URL:-}" ]; then
+                echo "SLACK_WEBHOOK_URL is empty"
+                exit 1
+              fi
+
+              alertmanager_url="http://{{ .Release.Name }}-mimir-nginx.{{ .Release.Namespace }}.svc.cluster.local/api/v1/alerts"
+              cat > /tmp/alertmanager.yaml <<EOF
+              template_files: {}
+              alertmanager_config: |
+                global:
+                  slack_api_url: "${SLACK_WEBHOOK_URL}"
+                route:
+                  receiver: slack-platform-alerts
+                  group_by:
+                    - alertname
+                    - cluster
+                    - env
+                    - namespace
+                    - pod
+                    - deployment
+                    - statefulset
+                    - daemonset
+                    - job_name
+                    - ingress
+                    - service
+                  group_wait: 30s
+                  group_interval: 5m
+                  repeat_interval: 4h
+                receivers:
+                  - name: slack-platform-alerts
+                    slack_configs:
+                      - send_resolved: true
+                        link_names: true
+                        title: '{{ "{{" }} if eq .Status "firing" {{ "}}" }}{{ "{{" }} if or (eq .CommonLabels.env "prod") (match ".*-prod$" .CommonLabels.cluster) {{ "}}" }}<!here> {{ "{{" }} end {{ "}}" }}:alert: FIRING {{ "{{" }} else {{ "}}" }}:white_check_mark: RESOLVED {{ "{{" }} end {{ "}}" }}{{ "{{" }} .CommonLabels.alertname {{ "}}" }}'
+                        text: |
+                          {{ "{{" }} range .Alerts {{ "}}" }}
+                          *Level:* {{ "{{" }} .Labels.severity {{ "}}" }}
+                          *Environment:* {{ "{{" }} if .Labels.env {{ "}}" }}{{ "{{" }} .Labels.env {{ "}}" }}{{ "{{" }} else if .Labels.environment {{ "}}" }}{{ "{{" }} .Labels.environment {{ "}}" }}{{ "{{" }} else if match ".*-dev$" .Labels.cluster {{ "}}" }}dev{{ "{{" }} else if match ".*-qa$" .Labels.cluster {{ "}}" }}qa{{ "{{" }} else if match ".*-uat$" .Labels.cluster {{ "}}" }}uat{{ "{{" }} else if match ".*-prod$" .Labels.cluster {{ "}}" }}prod{{ "{{" }} else {{ "}}" }}unknown{{ "{{" }} end {{ "}}" }}
+                          *Clustername:* {{ "{{" }} .Labels.cluster {{ "}}" }}
+                          *Resource:* {{ "{{" }} if .Labels.pod {{ "}}" }}pod/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.pod {{ "}}" }}{{ "{{" }} else if .Labels.deployment {{ "}}" }}deployment/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.deployment {{ "}}" }}{{ "{{" }} else if .Labels.statefulset {{ "}}" }}statefulset/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.statefulset {{ "}}" }}{{ "{{" }} else if .Labels.daemonset {{ "}}" }}daemonset/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.daemonset {{ "}}" }}{{ "{{" }} else if .Labels.job_name {{ "}}" }}job/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.job_name {{ "}}" }}{{ "{{" }} else if .Labels.ingress {{ "}}" }}ingress/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.ingress {{ "}}" }}{{ "{{" }} else if .Labels.service {{ "}}" }}service/{{ "{{" }} .Labels.namespace {{ "}}" }}/{{ "{{" }} .Labels.service {{ "}}" }}{{ "{{" }} else {{ "}}" }}{{ "{{" }} .Labels.namespace {{ "}}" }}{{ "{{" }} end {{ "}}" }}
+
+                          Description: {{ "{{" }} if eq .Status "firing" {{ "}}" }}{{ "{{" }} .Annotations.description {{ "}}" }}{{ "{{" }} else {{ "}}" }}This alert has resolved and is no longer firing for this resource.{{ "{{" }} end {{ "}}" }}
+                          {{ "{{" }} end {{ "}}" }}
+              EOF
+
+              status_code="$(curl -sS -o /tmp/alertmanager-response.txt -w "%{http_code}" \
+                -X POST \
+                -H "Content-Type: application/yaml" \
+                --data-binary @/tmp/alertmanager.yaml \
+                "${alertmanager_url}")"
+
+              if [ "${status_code}" != "201" ]; then
+                echo "Mimir Alertmanager config upload failed with HTTP ${status_code}"
+                cat /tmp/alertmanager-response.txt
+                exit 1
+              fi
+
+              echo "Mimir Alertmanager Slack config uploaded"
+{{- end }}

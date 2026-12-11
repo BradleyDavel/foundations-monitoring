@@ -1,0 +1,45 @@
+flowchart LR
+  subgraph spoke["Spoke EKS clusters<br/>foundations dev/qa/uat/prod"]
+    direction TB
+    apps["Application pods<br/>/metrics on com.foundations.port"]
+    ksm["kube-state-metrics<br/>Kubernetes object state"]
+    node["node-exporter<br/>node metrics"]
+    kubelet["Kubelet + cAdvisor<br/>pod/container resource metrics"]
+    dns["ExternalDNS metrics"]
+    eso["External Secrets metrics"]
+    alloy_spoke["Alloy agent<br/>prometheus.scrape + loki + otel + pyroscope"]
+
+    apps -->|"Prometheus scrape"| alloy_spoke
+    ksm -->|"Prometheus scrape"| alloy_spoke
+    node -->|"Prometheus scrape"| alloy_spoke
+    kubelet -->|"Prometheus scrape"| alloy_spoke
+    dns -->|"Prometheus scrape"| alloy_spoke
+    eso -->|"Prometheus scrape"| alloy_spoke
+  end
+
+  subgraph central["Central monitoring cluster<br/>foundations-shared"]
+    direction TB
+    mimir["Mimir<br/>metrics storage + alert rules"]
+    loki["Loki<br/>log storage"]
+    tempo["Tempo<br/>trace storage + span metrics"]
+    pyro["Pyroscope<br/>profile storage"]
+    grafana["Grafana<br/>dashboards and explore"]
+    s3["S3 bucket<br/>foundations-monitoring (UK)<br/>foundations-monitoring-use1 (US)"]
+    slack["Slack<br/>alert notifications"]
+
+    mimir --> s3
+    loki --> s3
+    tempo --> s3
+    pyro --> s3
+
+    mimir -->|"Prometheus datasource"| grafana
+    loki -->|"Loki datasource"| grafana
+    tempo -->|"Tempo datasource"| grafana
+    pyro -->|"Pyroscope datasource"| grafana
+    mimir -->|"Alertmanager route"| slack
+  end
+
+  alloy_spoke -->|"metrics: /api/v1/push<br/>regional private endpoint"| mimir
+  alloy_spoke -->|"logs: /loki/api/v1/push<br/>regional private endpoint"| loki
+  alloy_spoke -->|"traces: OTLP HTTP<br/>regional private endpoint"| tempo
+  alloy_spoke -->|"profiles<br/>regional private endpoint"| pyro

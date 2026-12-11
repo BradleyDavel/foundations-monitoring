@@ -1,0 +1,496 @@
+{{- if .Values.alloy.enabled -}}
+{{- $fullname := include "central-monitoring.fullname" . -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-alloy-config
+  labels:
+    app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
+    helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+data:
+  config.alloy: |
+    // ----------------------------
+    // Metrics -> Mimir (remote_write)
+    // ----------------------------
+
+    prometheus.scrape "kube_state_metrics" {
+      targets = [
+        {"__address__" = "{{ .Release.Name }}-kube-state-metrics.{{ .Release.Namespace }}.svc.cluster.local:8080"},
+      ]
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+    }
+
+    prometheus.scrape "node_exporter" {
+      targets = [
+        {"__address__" = "{{ .Release.Name }}-prometheus-node-exporter.{{ .Release.Namespace }}.svc.cluster.local:9100"},
+      ]
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+    }
+
+    discovery.kubernetes "nodes" {
+      role = "node"
+    }
+
+    discovery.relabel "cadvisor" {
+      targets = discovery.kubernetes.nodes.targets
+      rule {
+        replacement = "/metrics/cadvisor"
+        target_label = "__metrics_path__"
+      }
+    }
+
+    discovery.relabel "kubelet" {
+      targets = discovery.kubernetes.nodes.targets
+      rule {
+        replacement = "/metrics/resource"
+        target_label = "__metrics_path__"
+      }
+    }
+
+    prometheus.scrape "cadvisor" {
+      targets    = discovery.relabel.cadvisor.output
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+      scheme     = "https"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        insecure_skip_verify = true
+      }
+    }
+
+    prometheus.scrape "kubelet" {
+      targets    = discovery.relabel.kubelet.output
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+      scheme     = "https"
+      bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+      tls_config {
+        ca_file = "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+        insecure_skip_verify = true
+      }
+    }
+
+    // Discover application pods via com.foundations.category label
+    // and scrape their /metrics endpoint using com.foundations.port
+    discovery.kubernetes "app_pods" {
+      role = "pod"
+    }
+
+    discovery.relabel "app_pods" {
+      targets = discovery.kubernetes.app_pods.targets
+
+      // Only keep pods that are part of the configured foundations app categories
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_category"]
+        regex         = "{{ .Values.appDiscovery.categoryRegex }}"
+        action        = "keep"
+      }
+
+      // Only keep Running pods
+      rule {
+        source_labels = ["__meta_kubernetes_pod_phase"]
+        regex         = "Running"
+        action        = "keep"
+      }
+
+      // Build scrape address from pod IP + com.foundations.port label
+      rule {
+        source_labels = ["__meta_kubernetes_pod_ip", "__meta_kubernetes_pod_label_com_foundations_port"]
+        separator     = ":"
+        target_label  = "__address__"
+      }
+
+      rule {
+        replacement  = "/metrics"
+        target_label = "__metrics_path__"
+      }
+
+      // Carry the service name into the job label — matches local prometheus job=foundations-services
+      rule {
+        replacement  = "foundations-services"
+        target_label = "job"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_service"]
+        target_label  = "service"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_category"]
+        target_label  = "category"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+    }
+
+    prometheus.scrape "services" {
+      targets    = discovery.relabel.app_pods.output
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+    }
+
+    // Scrape Alloy's own OpenTelemetry collector metrics so trace ingestion
+    // can be diagnosed per spoke cluster (accepted/refused/exported spans).
+    prometheus.scrape "alloy_self" {
+      targets = [
+        {"__address__" = "127.0.0.1:12345", "job" = "alloy"},
+      ]
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+    }
+
+    // ExternalDNS exposes native controller metrics on service port 7979.
+    // There are two deployments/services in the external-dns namespace:
+    // private-external-dns and public-external-dns.
+    prometheus.scrape "external_dns" {
+      targets = [
+        {
+          "__address__" = "private-external-dns.external-dns.svc.cluster.local:7979",
+          "job"         = "external-dns",
+          "namespace"   = "external-dns",
+          "service"     = "private-external-dns",
+          "pod"         = "private-external-dns",
+        },
+        {
+          "__address__" = "public-external-dns.external-dns.svc.cluster.local:7979",
+          "job"         = "external-dns",
+          "namespace"   = "external-dns",
+          "service"     = "public-external-dns",
+          "pod"         = "public-external-dns",
+        },
+      ]
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+    }
+
+    // External Secrets does not expose metrics through a metrics Service in the
+    // spoke clusters, so scrape the pods directly on their metrics port.
+    discovery.kubernetes "external_secrets_pods" {
+      role = "pod"
+    }
+
+    discovery.relabel "external_secrets" {
+      targets = discovery.kubernetes.external_secrets_pods.targets
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        regex         = "external-secrets"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+        regex         = "external-secrets|external-secrets-cert-controller|external-secrets-webhook"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_phase"]
+        regex         = "Running"
+        action        = "keep"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_ip"]
+        regex         = "(.+)"
+        replacement   = "$1:8080"
+        target_label  = "__address__"
+      }
+
+      rule {
+        replacement  = "/metrics"
+        target_label = "__metrics_path__"
+      }
+
+      rule {
+        replacement  = "external-secrets"
+        target_label = "job"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_app_kubernetes_io_name"]
+        target_label  = "service"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_name"]
+        target_label  = "pod"
+      }
+    }
+
+    prometheus.scrape "external_secrets" {
+      targets    = discovery.relabel.external_secrets.output
+      forward_to = [prometheus.relabel.cluster_labels.receiver]
+    }
+
+    // Inject standard cluster/account/env/region labels onto all metrics
+    prometheus.relabel "cluster_labels" {
+      rule {
+        action       = "replace"
+        target_label = "cluster"
+        replacement  = "{{ .Values.global.clusterName }}"
+      }
+      rule {
+        action       = "replace"
+        target_label = "cluster_id"
+        replacement  = "{{ .Values.global.clusterName }}"
+      }
+      rule {
+        action       = "replace"
+        target_label = "account"
+        replacement  = "{{ .Values.global.accountName }}"
+      }
+      rule {
+        action       = "replace"
+        target_label = "env"
+        replacement  = "{{ .Values.global.environment }}"
+      }
+      rule {
+        action       = "replace"
+        target_label = "region"
+        replacement  = "{{ .Values.global.region }}"
+      }
+
+      forward_to = [prometheus.remote_write.mimir.receiver]
+    }
+
+    prometheus.remote_write "mimir" {
+      endpoint {
+        url = "{{ .Values.endpoints.mimirRemoteWriteUrl }}"
+      }
+    }
+
+    // ----------------------------
+    // Logs -> Loki (pod discovery)
+    // ----------------------------
+
+    discovery.kubernetes "pods" {
+      role = "pod"
+    }
+
+    // Map Kubernetes pod metadata + com.foundations.* pod labels into the same
+    // Loki stream label scheme used by the local Docker/Alloy setup, so all
+    // dashboard queries work unmodified across both environments.
+    discovery.relabel "pods" {
+      targets = discovery.kubernetes.pods.targets
+
+      // container name — matches Docker container name used in local dashboards
+      rule {
+        source_labels = ["__meta_kubernetes_pod_container_name"]
+        target_label  = "container"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_namespace"]
+        target_label  = "namespace"
+      }
+
+      // Canonical workload name for dashboards. For Deployment-managed pods,
+      // Kubernetes exposes the ReplicaSet controller name on the pod target,
+      // so strip the rollout hash to get back to the deployment/workload name.
+      rule {
+        source_labels = ["__meta_kubernetes_pod_controller_name"]
+        target_label  = "name"
+      }
+
+      rule {
+        source_labels = ["name"]
+        regex         = "(.+)-[a-f0-9]{9,10}"
+        replacement   = "$1"
+        target_label  = "name"
+      }
+
+      rule {
+        source_labels = ["name", "__meta_kubernetes_pod_container_name"]
+        separator     = ";"
+        regex         = ";(.+)"
+        replacement   = "$1"
+        target_label  = "name"
+      }
+
+      // com.foundations.* pod labels -> stream labels
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_service"]
+        target_label  = "service"
+      }
+
+      // Some auth components do not carry com.foundations.service yet. Fall back
+      // to the container name so they are still selectable in log dashboards.
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_service", "__meta_kubernetes_pod_container_name"]
+        separator     = ";"
+        regex         = ";(.+)"
+        replacement   = "$1"
+        target_label  = "service"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_category"]
+        target_label  = "category"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_category", "__meta_kubernetes_namespace"]
+        separator     = ";"
+        regex         = ";auth"
+        replacement   = "auth"
+        target_label  = "category"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_port"]
+        target_label  = "port"
+      }
+
+      rule {
+        source_labels = ["__meta_kubernetes_pod_label_com_foundations_runtime"]
+        target_label  = "runtime"
+      }
+    }
+
+    loki.source.kubernetes "pods" {
+      targets    = discovery.relabel.pods.output
+      forward_to = [loki.process.enrich.receiver]
+    }
+
+    loki.process "enrich" {
+      // Loki rejects entries older than its seven-day ingestion window. Fresh
+      // collectors can discover long-running pods with older buffered logs, so
+      // discard those entries locally instead of repeatedly sending bad batches.
+      stage.drop {
+        older_than          = "168h"
+        drop_counter_reason = "too_old_for_loki"
+      }
+
+      // job="docker" keeps all existing dashboard Loki queries working without changes
+      stage.static_labels {
+        values = {
+          job     = "docker",
+          cluster = "{{ .Values.global.clusterName }}",
+          account = "{{ .Values.global.accountName }}",
+          env     = "{{ .Values.global.environment }}",
+          region  = "{{ .Values.global.region }}",
+        }
+      }
+
+      // Parse JSON log bodies to promote level and service_display as stream labels,
+      // matching the enrichment done by the local Alloy pipeline
+      stage.json {
+        expressions = {
+          level           = "level",
+          service_display = "service",
+        }
+      }
+
+      stage.labels {
+        values = {
+          level           = "",
+          service_display = "",
+        }
+      }
+
+      forward_to = [loki.write.loki.receiver]
+    }
+
+    loki.write "loki" {
+      endpoint {
+        url = "{{ .Values.endpoints.lokiPushUrl }}"
+      }
+    }
+
+    // ----------------------------
+    // Traces -> Tempo (OTLP receiver + forward)
+    // ----------------------------
+
+    otelcol.receiver.otlp "default" {
+      grpc {
+        endpoint = "0.0.0.0:4317"
+      }
+      http {
+        endpoint = "0.0.0.0:4318"
+      }
+      output {
+        traces = [otelcol.processor.transform.foundations_trace_resource.input]
+      }
+    }
+
+    otelcol.processor.transform "foundations_trace_resource" {
+      error_mode = "ignore"
+
+      trace_statements {
+        context = "resource"
+        statements = [
+          `set(attributes["cluster"], "{{ .Values.global.clusterName }}")`,
+          `set(attributes["k8s.cluster.name"], "{{ .Values.global.clusterName }}")`,
+          `set(attributes["deployment.environment"], "{{ .Values.global.environment }}")`,
+          `set(attributes["account"], "{{ .Values.global.accountName }}")`,
+          `set(attributes["cloud.account.name"], "{{ .Values.global.accountName }}")`,
+          `set(attributes["cloud.region"], "{{ .Values.global.region }}")`,
+          `set(attributes["cloud.provider"], "aws")`,
+        ]
+      }
+
+      // Tempo span metrics use span attributes as dimensions. Keep the same
+      // origin labels on every span so generated RED metrics can be filtered by
+      // the same cluster/env/account/region selectors as scraped metrics.
+      trace_statements {
+        context = "span"
+        statements = [
+          `set(attributes["cluster"], "{{ .Values.global.clusterName }}")`,
+          `set(attributes["env"], "{{ .Values.global.environment }}")`,
+          `set(attributes["account"], "{{ .Values.global.accountName }}")`,
+          `set(attributes["region"], "{{ .Values.global.region }}")`,
+        ]
+      }
+
+      output {
+        traces = [otelcol.processor.batch.traces.input]
+      }
+    }
+
+    otelcol.processor.batch "traces" {
+      timeout = "1s"
+      send_batch_size = 8192
+
+      output {
+        traces = [otelcol.exporter.otlphttp.tempo.input]
+      }
+    }
+
+    otelcol.exporter.otlphttp "tempo" {
+      client {
+        endpoint = "{{ .Values.endpoints.tempoOtlpUrl }}"
+      }
+    }
+
+{{- if and .Values.profiles.enabled .Values.endpoints.pyroscopeUrl }}
+
+    // Profiles -> Pyroscope (HTTP receiver + forward)
+    pyroscope.receive_http "default" {
+      http {
+        listen_address = "0.0.0.0"
+        listen_port    = {{ .Values.profiles.receiverPort | default 4040 }}
+      }
+
+      forward_to = [pyroscope.write.pyroscope.receiver]
+    }
+
+    pyroscope.write "pyroscope" {
+      external_labels = {
+        cluster = "{{ .Values.global.clusterName }}",
+      }
+
+      endpoint {
+        url            = "{{ .Values.endpoints.pyroscopeUrl }}"
+        remote_timeout = "30s"
+      }
+    }
+{{- end }}
+{{- end }}

@@ -1,0 +1,53 @@
+name: kubernetes-workload-health
+interval: 30s
+rules:
+  - alert: KubernetesProdPodCrashLooping
+    expr: max by (cluster, env, namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{cluster=~".*-prod$", env="prod", reason="CrashLoopBackOff"}[2m])) >= 1
+    for: 2m
+    labels:
+      severity: critical
+      category: kubernetes
+    annotations:
+      summary: "Prod pod {{ $labels.namespace }}/{{ $labels.pod }} is crash looping in {{ $labels.cluster }}"
+      description: "Container {{ $labels.container }} has been in CrashLoopBackOff for at least 2 minutes."
+
+  - alert: KubernetesProdPodOOMKilled
+    expr: |
+      (
+        max by (cluster, env, namespace, pod, container) (increase(kube_pod_container_status_restarts_total{cluster=~".*-prod$", env="prod"}[10m])) > 0
+        and on (cluster, env, namespace, pod, container)
+        max by (cluster, env, namespace, pod, container) (max_over_time(kube_pod_container_status_last_terminated_reason{cluster=~".*-prod$", env="prod", reason="OOMKilled"}[10m])) == 1
+      )
+      and on (cluster, env, namespace, pod)
+      (
+        max by (cluster, env, namespace, pod) (kube_pod_status_ready{cluster=~".*-prod$", env="prod", condition="false"}) >= 1
+        or
+        max by (cluster, env, namespace, pod) (kube_pod_container_status_waiting_reason{cluster=~".*-prod$", env="prod"}) >= 1
+      )
+    for: 2m
+    labels:
+      severity: critical
+      category: kubernetes
+    annotations:
+      summary: "Prod pod {{ $labels.namespace }}/{{ $labels.pod }} was OOMKilled in {{ $labels.cluster }}"
+      description: "Container {{ $labels.container }} restarted after being killed for memory pressure in the last 10 minutes and the pod is still unhealthy."
+
+  - alert: KubernetesProdPodPending
+    expr: max by (cluster, env, namespace, pod) (kube_pod_status_phase{cluster=~".*-prod$", env="prod", phase="Pending"}) >= 1
+    for: 5m
+    labels:
+      severity: critical
+      category: kubernetes
+    annotations:
+      summary: "Prod pod {{ $labels.namespace }}/{{ $labels.pod }} is pending in {{ $labels.cluster }}"
+      description: "Pod has stayed Pending for at least 5 minutes. Check scheduling constraints, node capacity, PVCs, taints, and image pulls."
+
+  - alert: KubernetesProdPodImagePullBackOff
+    expr: max by (cluster, env, namespace, pod, container, reason) (max_over_time(kube_pod_container_status_waiting_reason{cluster=~".*-prod$", env="prod", reason=~"ImagePullBackOff|ErrImagePull"}[5m])) >= 1
+    for: 5m
+    labels:
+      severity: critical
+      category: kubernetes
+    annotations:
+      summary: "Prod pod {{ $labels.namespace }}/{{ $labels.pod }} cannot pull image in {{ $labels.cluster }}"
+      description: "Container {{ $labels.container }} is waiting with reason {{ $labels.reason }} for at least 5 minutes."

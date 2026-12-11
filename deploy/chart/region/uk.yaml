@@ -1,0 +1,121 @@
+global:
+  region: eu-west-2
+
+alerting:
+  slackWebhook:
+    secretName: foundations-monitoring
+
+config:
+  secretName: foundations-monitoring
+  secretStore:
+    region: eu-west-2
+  secretsManager:
+    - key: foundations-monitoring
+      mappings:
+        - secretKey: SLACK_WEBHOOK_URL
+          property: SLACK_WEBHOOK_URL
+        - secretKey: GRAFANA_ADMIN_USER
+          property: GRAFANA_ADMIN_USER
+        - secretKey: GRAFANA_ADMIN_PASSWORD
+          property: GRAFANA_ADMIN_PASSWORD
+    - key: foundations-utilities-cluster-shared
+      mappings:
+        - secretKey: GRAFANA_SSO_CLIENT_SECRET
+          property: GRAFANA_SSO_CLIENT_SECRET
+
+grafana:
+  admin:
+    existingSecret: foundations-monitoring
+  persistence:
+    storageClassName: gp2-csi
+  envValueFrom:
+    GRAFANA_SSO_CLIENT_SECRET:
+      secretKeyRef:
+        name: foundations-monitoring
+
+mimir-distributed:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s320260321073222260500000001"
+  mimir:
+    structuredConfig:
+      common:
+        storage:
+          s3:
+            endpoint: s3.eu-west-2.amazonaws.com
+            region: eu-west-2
+            bucket_name: foundations-monitoring
+      blocks_storage:
+        s3:
+          bucket_name: foundations-monitoring
+      alertmanager_storage:
+        s3:
+          bucket_name: foundations-monitoring
+      ruler_storage:
+        s3:
+          bucket_name: foundations-monitoring
+  ingester:
+    persistentVolume:
+      size: 20Gi
+
+loki:
+  loki:
+    storage:
+      bucketNames:
+        chunks: foundations-monitoring
+        ruler: foundations-monitoring
+      s3:
+        endpoint: s3.eu-west-2.amazonaws.com
+        region: eu-west-2
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s320260321073222260500000001"
+  ingester:
+    persistence:
+      claims:
+        - name: data
+          accessModes:
+            - ReadWriteOnce
+          size: 10Gi
+          storageClass: gp2-csi
+  indexGateway:
+    persistence:
+      storageClass: gp2-csi
+  compactor:
+    persistence:
+      claims:
+        - name: data
+          accessModes:
+            - ReadWriteOnce
+          size: 5Gi
+          storageClass: gp2-csi
+
+tempo:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s320260321073222260500000001"
+  tempo:
+    storage:
+      trace:
+        s3:
+          bucket: foundations-monitoring
+          endpoint: s3.eu-west-2.amazonaws.com
+          region: eu-west-2
+
+pyroscope:
+  pyroscope:
+    serviceAccount:
+      annotations:
+        eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s320260321073222260500000001"
+    structuredConfig:
+      storage:
+        s3:
+          bucket_name: foundations-monitoring
+          endpoint: s3.eu-west-2.amazonaws.com
+          region: eu-west-2
+    persistence:
+      storageClassName: gp2-csi
+
+ingress:
+  grafana:
+    certificateArn: arn:aws:acm:eu-west-2:123456789012:certificate/7e35643c-1184-4c72-9221-1fce9242618c

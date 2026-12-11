@@ -1,0 +1,22 @@
+{{- if and .Values.remote.enabled .Values.profiles.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: pyroscope
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: pyroscope
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: profiles-proxy
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: alloy
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.profiles.receiverPort | default 4040 }}
+      targetPort: pyroscope-http
+      protocol: TCP
+{{- end }}

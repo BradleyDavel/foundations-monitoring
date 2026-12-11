@@ -1,0 +1,47 @@
+apiVersion: v2
+name: central-monitoring
+description: Umbrella chart for centralized multi-cluster observability (Grafana + Mimir + Loki + agents)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+
+dependencies:
+- name: grafana
+  version: 7.3.12
+  repository: https://grafana.github.io/helm-charts
+  condition: central.enabled
+
+- name: mimir-distributed
+  version: 5.8.0
+  repository: https://grafana.github.io/helm-charts
+  condition: central.enabled
+
+- name: loki
+  version: 18.3.0
+  repository: oci://ghcr.io/grafana-community/helm-charts
+  condition: central.enabled
+
+- name: tempo
+  version: 1.24.4
+  repository: https://grafana.github.io/helm-charts
+  condition: central.enabled
+
+- name: pyroscope
+  version: 2.1.0
+  repository: https://grafana.github.io/helm-charts
+  condition: central.enabled
+
+- name: alloy
+  version: 0.12.6
+  repository: https://grafana.github.io/helm-charts
+  condition: alloy.enabled
+
+- name: kube-state-metrics
+  version: 5.37.0
+  repository: https://prometheus-community.github.io/helm-charts
+  condition: kube-state-metrics.enabled
+
+- name: prometheus-node-exporter
+  version: 4.52.1
+  repository: https://prometheus-community.github.io/helm-charts
+  condition: prometheus-node-exporter.enabled

@@ -1,0 +1,130 @@
+global:
+  region: us-east-1
+
+alerting:
+  slackWebhook:
+    secretName: foundations-monitoring-use1
+
+config:
+  secretName: foundations-monitoring-use1
+  secretStore:
+    region: us-east-1
+  secretsManager:
+    - key: foundations-monitoring-use1
+      mappings:
+        - secretKey: SLACK_WEBHOOK_URL
+          property: SLACK_WEBHOOK_URL
+        - secretKey: GRAFANA_ADMIN_USER
+          property: GRAFANA_ADMIN_USER
+        - secretKey: GRAFANA_ADMIN_PASSWORD
+          property: GRAFANA_ADMIN_PASSWORD
+    - key: foundations-utilities-cluster-use1-shared
+      mappings:
+        - secretKey: GRAFANA_SSO_CLIENT_SECRET
+          property: GRAFANA_SSO_CLIENT_SECRET
+
+grafana:
+  admin:
+    existingSecret: foundations-monitoring-use1
+  persistence:
+    storageClassName: gp2
+  envValueFrom:
+    GRAFANA_SSO_CLIENT_SECRET:
+      secretKeyRef:
+        name: foundations-monitoring-use1
+
+mimir-distributed:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s3fc7f63cf01a28bb6f28921a333"
+  alertmanager:
+    persistentVolume:
+      storageClass: gp2
+  ingester:
+    persistentVolume:
+      storageClass: gp2
+  compactor:
+    persistentVolume:
+      storageClass: gp2
+  store_gateway:
+    persistentVolume:
+      storageClass: gp2
+  mimir:
+    structuredConfig:
+      common:
+        storage:
+          s3:
+            endpoint: s3.us-east-1.amazonaws.com
+            region: us-east-1
+            bucket_name: foundations-monitoring-use1
+      blocks_storage:
+        s3:
+          bucket_name: foundations-monitoring-use1
+      alertmanager_storage:
+        s3:
+          bucket_name: foundations-monitoring-use1
+      ruler_storage:
+        s3:
+          bucket_name: foundations-monitoring-use1
+
+loki:
+  loki:
+    storage:
+      bucketNames:
+        chunks: foundations-monitoring-use1
+        ruler: foundations-monitoring-use1
+      s3:
+        endpoint: s3.us-east-1.amazonaws.com
+        region: us-east-1
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s3fc7f63cf01a28bb6f28921a333"
+  ingester:
+    persistence:
+      claims:
+        - name: data
+          accessModes:
+            - ReadWriteOnce
+          size: 10Gi
+          storageClass: gp2
+  indexGateway:
+    persistence:
+      storageClass: gp2
+  compactor:
+    persistence:
+      claims:
+        - name: data
+          accessModes:
+            - ReadWriteOnce
+          size: 5Gi
+          storageClass: gp2
+
+tempo:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s3fc7f63cf01a28bb6f28921a333"
+  tempo:
+    storage:
+      trace:
+        s3:
+          bucket: foundations-monitoring-use1
+          endpoint: s3.us-east-1.amazonaws.com
+          region: us-east-1
+
+pyroscope:
+  pyroscope:
+    serviceAccount:
+      annotations:
+        eks.amazonaws.com/role-arn: "arn:aws:iam::123456789012:role/monitoring_s3fc7f63cf01a28bb6f28921a333"
+    structuredConfig:
+      storage:
+        s3:
+          bucket_name: foundations-monitoring-use1
+          endpoint: s3.us-east-1.amazonaws.com
+          region: us-east-1
+    persistence:
+      storageClassName: gp2
+
+ingress:
+  grafana:
+    certificateArn: arn:aws:acm:us-east-1:123456789012:certificate/5f42f8ee-b58c-429c-b095-02c75d2d808c
