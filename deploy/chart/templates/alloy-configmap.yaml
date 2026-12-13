@@ -1,9 +1,8 @@
 {{- if .Values.alloy.enabled -}}
-{{- $fullname := include "central-monitoring.fullname" . -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ $fullname }}-alloy-config
+  name: {{ .Values.alloy.alloy.configMap.name | quote }}
   labels:
     app.kubernetes.io/name: {{ include "central-monitoring.name" . }}
     helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version | replace "+" "_" }}
