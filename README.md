@@ -1,4 +1,22 @@
-# Grafana Stack
+<p align="center">
+  <img src="docs/assets/foundations-brick.webp" width="148" alt="Foundations">
+</p>
+
+<h1 align="center">FOUNDATIONS · Monitoring</h1>
+
+<p align="center">A Grafana stack for collecting and querying Kubernetes metrics, logs, traces, and profiles.</p>
+
+<p align="center">
+  <a href="#what-runs-where"><img src="https://img.shields.io/badge/Observability-Grafana-f46800?style=flat-square" alt="Observability · Grafana"></a>
+</p>
+
+<p align="center">
+  <strong>English</strong> &nbsp;·&nbsp; <a href="docs/README.es.md">Español</a> &nbsp;·&nbsp; <a href="docs/README.fr.md">Français</a> &nbsp;·&nbsp; <a href="docs/README.pt-BR.md">Português (Brasil)</a> &nbsp;·&nbsp; <a href="docs/README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="#what-runs-where">Deploy the stack</a> &nbsp;·&nbsp; <a href="#graph">Architecture</a> &nbsp;·&nbsp; <a href="#contributing">Contributing</a>
+</p>
 
 This folder deploys the Foundations monitoring stack. The Grafana stack: Grafana, Mimir, Loki, Tempo, Pyroscope, Alloy, kube-state-metrics, and node-exporter.
 
@@ -228,3 +246,7 @@ If a service is missing from Grafana metrics:
 If logs are missing, start with Alloy in the spoke cluster and then Loki in central.
 
 If traces are missing, check that the app sends OTLP to Alloy on `4317` or `4318`, then check Tempo in central.
+
+## Contributing
+
+Pull requests are welcome. Describe what changes and how you verified it. [Browse pull requests and start a new one](https://github.com/BradleyDavel/foundations-monitoring/pulls).
