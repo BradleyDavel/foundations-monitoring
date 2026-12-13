@@ -52,7 +52,7 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ .Release.Name }}-loki-gateway
+                name: {{ include "loki.resourceName" (dict "ctx" (index .Subcharts "loki") "component" "gateway") }}
                 port:
                   number: 80
 

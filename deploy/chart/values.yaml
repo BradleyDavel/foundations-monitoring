@@ -167,7 +167,7 @@ grafana:
         - name: Prometheus
           uid: prometheus
           type: prometheus
-          url: http://central-monitoring-mimir-nginx.monitoring.svc.cluster.local/prometheus
+          url: "http://{{ .Release.Name }}-mimir-nginx.{{ .Release.Namespace }}.svc.cluster.local/prometheus"
           access: proxy
           isDefault: true
         - name: Loki
@@ -178,7 +178,7 @@ grafana:
         - name: Tempo
           uid: tempo
           type: tempo
-          url: http://central-monitoring-tempo.monitoring.svc.cluster.local:3200
+          url: "http://{{ .Release.Name }}-tempo.{{ .Release.Namespace }}.svc.cluster.local:3200"
           access: proxy
           jsonData:
             tracesToLogsV2:

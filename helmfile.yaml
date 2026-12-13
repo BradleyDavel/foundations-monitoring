@@ -18,3 +18,6 @@ releases:
         value: '{{ index (dict "central" "true" "spoke" "false") (env "MODE" | default "central") | required "MODE must be central or spoke" }}'
       - name: remote.enabled
         value: '{{ eq (env "MODE" | default "central") "spoke" }}'
+      # The Tempo subchart does not evaluate template syntax in remoteWriteUrl.
+      - name: tempo.tempo.metricsGenerator.remoteWriteUrl
+        value: 'http://{{ .Release.Name }}-mimir-nginx.{{ .Release.Namespace }}.svc.cluster.local/api/v1/push'
