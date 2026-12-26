@@ -1,0 +1,70 @@
+name: Temporary Grafana upgrade validation
+on:
+  push:
+    branches: [validation/grafana-20261226]
+permissions:
+  contents: read
+jobs:
+  staged:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tools and disposable cluster
+        run: |
+          set -eux
+          curl -fsSL https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz | tar xz
+          sudo install linux-amd64/helm /usr/local/bin/helm
+          curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.9.0/helmfile_1.9.0_linux_amd64.tar.gz | tar xz
+          sudo install helmfile /usr/local/bin/helmfile
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64 -o /tmp/kind
+          sudo install /tmp/kind /usr/local/bin/kind
+          kind create cluster --wait 5m
+          kubectl create namespace monitoring
+          python -m pip install pyyaml requests
+      - name: Render exact repo entry points
+        run: |
+          set -eux
+          git archive 47ef08a9eab98470375709026016605fa5f135cb | tar x -C $(mkdir -p /tmp/baseline && echo /tmp/baseline)
+          for region in uk us; do
+            for mode in central spoke; do
+              REGION=$region MODE=$mode helmfile template > /tmp/$region-$mode-new.yaml
+              (cd /tmp/baseline; REGION=$region MODE=$mode helmfile template > /tmp/$region-$mode-old.yaml)
+            done
+          done
+          python .github/validation/grafana.py render
+      - name: Staged Grafana upgrade with persisted SQLite
+        run: |
+          set -eux
+          python .github/validation/grafana.py oidc-fixture
+          kubectl -n monitoring rollout status deploy/fixture-keycloak --timeout=8m
+          kubectl -n monitoring create secret generic foundations-monitoring --from-literal=GRAFANA_ADMIN_USER=admin --from-literal=GRAFANA_ADMIN_PASSWORD=fixture-admin-password --from-literal=GRAFANA_SSO_CLIENT_SECRET=fixture-secret
+          kubectl -n monitoring apply -f /tmp/grafana-old.yaml
+          kubectl -n monitoring rollout status deployment/monitoring-grafana --timeout=8m
+          python .github/validation/grafana.py seed
+          pod=$(kubectl -n monitoring get pods -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
+          kubectl -n monitoring exec "$pod" -- sh -c 'test -s /var/lib/grafana/grafana.db'
+          kubectl -n monitoring scale deployment/monitoring-grafana --replicas=0
+          kubectl -n monitoring wait --for=delete pod/"$pod" --timeout=150s
+          kubectl -n monitoring run backup --image=busybox:1.38.0 --restart=Never --overrides='{"spec":{"containers":[{"name":"backup","image":"busybox:1.38.0","command":["sh","-c","cp /data/grafana.db /data/grafana.db.preupgrade && test -s /data/grafana.db.preupgrade"],"volumeMounts":[{"name":"data","mountPath":"/data"}]}],"volumes":[{"name":"data","persistentVolumeClaim":{"claimName":"monitoring-grafana"}}]}}'
+          kubectl -n monitoring wait --for=jsonpath='{.status.phase}'=Succeeded pod/backup --timeout=180s
+          kubectl -n monitoring delete pod backup
+          kubectl -n monitoring scale deployment/monitoring-grafana --replicas=1
+          for version in 10.4.19-security-01 11.6.16 12.4.18; do
+            kubectl -n monitoring set image deployment/monitoring-grafana grafana=docker.io/grafana/grafana:$version
+            kubectl -n monitoring rollout status deployment/monitoring-grafana --timeout=8m
+            python .github/validation/grafana.py verify "$version"
+          done
+          kubectl -n monitoring apply -f /tmp/grafana-new.yaml
+          kubectl -n monitoring rollout status deployment/monitoring-grafana --timeout=8m
+          python .github/validation/grafana.py verify 13.4.1
+          kubectl -n monitoring get deployment monitoring-grafana -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -F '13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7'
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n monitoring get pods,pvc
+          kubectl -n monitoring logs deployment/monitoring-grafana --all-containers --tail=100 || true
+          kubectl -n monitoring describe deployment monitoring-grafana || true
