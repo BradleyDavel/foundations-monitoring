@@ -24,7 +24,7 @@ jobs:
           sudo install /tmp/kind /usr/local/bin/kind
           kind create cluster --wait 5m
           kubectl create namespace monitoring
-          python -m pip install pyyaml requests
+          python -m pip install pyyaml requests playwright==1.57.0
       - name: Render exact repo entry points
         run: |
           set -eux
@@ -70,5 +70,6 @@ jobs:
         if: failure()
         run: |
           kubectl -n monitoring get pods,pvc
+          kubectl -n monitoring logs deployment/fixture-keycloak --tail=60 || true
           kubectl -n monitoring logs deployment/monitoring-grafana --all-containers --tail=100 || true
           kubectl -n monitoring describe deployment monitoring-grafana || true

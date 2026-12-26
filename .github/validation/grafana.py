@@ -1,5 +1,5 @@
 import json, sys, pathlib, subprocess, time, os, yaml, requests
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from html.parser import HTMLParser
 from contextlib import contextmanager
 
@@ -84,18 +84,27 @@ class Form(HTMLParser):
             if a.get('id')=='kc-form-login':self.action=a.get('action')
 
 def login_user(name,role):
-    session=requests.Session()
-    r=session.get('http://localhost:3000/login/generic_oauth',timeout=20);r.raise_for_status()
-    form=Form();form.feed(r.text)
-    assert form.action,(name,r.url)
-    r=session.post(urljoin(r.url,form.action),data={'username':name,'password':'fixture-password','credentialId':''},timeout=30)
-    user=session.get('http://localhost:3000/api/user',timeout=10)
-    if role is None:
-        assert user.status_code in (401,403),(name,user.status_code)
-    else:
-        user.raise_for_status()
-        orgs=session.get('http://localhost:3000/api/user/orgs',timeout=10);orgs.raise_for_status()
-        assert any(o['role']==role for o in orgs.json()),(name,orgs.json())
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        browser=p.chromium.launch(channel='chrome',headless=True,args=['--no-sandbox'])
+        context=browser.new_context()
+        page=context.new_page()
+        page.goto('http://localhost:3000/login/generic_oauth',wait_until='domcontentloaded',timeout=30000)
+        from urllib.parse import parse_qs
+        params=parse_qs(urlparse(page.url).query)
+        assert params.get('code_challenge_method')==['S256']
+        page.locator('#username').fill(name)
+        page.locator('#password').fill('fixture-password')
+        page.locator('#kc-login').click()
+        page.wait_for_url('http://localhost:3000/**',timeout=30000)
+        user=context.request.get('http://localhost:3000/api/user')
+        if role is None: assert user.status in (401,403),(name,user.status)
+        else:
+            assert user.status==200,(name,user.status)
+            orgs=context.request.get('http://localhost:3000/api/user/orgs')
+            assert orgs.status==200
+            assert any(o['role']==role for o in orgs.json()),(name,orgs.json())
+        browser.close()
     print('OIDC role check:',name,role)
 
 def api(method,path,**kwargs):
