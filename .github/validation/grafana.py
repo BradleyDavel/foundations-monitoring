@@ -49,12 +49,13 @@ def render():
     print('Four Helmfile renders checked, PVC and provisioning retained')
 
 def oidc_fixture():
-    realm={'realm':'fixture','enabled':True,'sslRequired':'none','groups':[{'name':x} for x in ('Foundations:platform-team','Foundations:development-team','untrusted')],'clients':[{'clientId':'grafana-sso','secret':'fixture-secret','enabled':True,'protocol':'openid-connect','publicClient':False,'standardFlowEnabled':True,'optionalClientScopes':['profile','email','groups','offline_access'],'redirectUris':['http://localhost:3000/login/generic_oauth'],'protocolMappers':[{'name':'groups','protocol':'openid-connect','protocolMapper':'oidc-group-membership-mapper','config':{'full.path':'false','claim.name':'groups','id.token.claim':'true','access.token.claim':'true','userinfo.token.claim':'true'}}, {'name':'fixture-email','protocol':'openid-connect','protocolMapper':'oidc-usermodel-property-mapper','config':{'user.attribute':'email','claim.name':'email','jsonType.label':'String','id.token.claim':'true','userinfo.token.claim':'true'}}, {'name':'fixture-login','protocol':'openid-connect','protocolMapper':'oidc-usermodel-property-mapper','config':{'user.attribute':'username','claim.name':'preferred_username','jsonType.label':'String','id.token.claim':'true','userinfo.token.claim':'true'}}, {'name':'fixture-name','protocol':'openid-connect','protocolMapper':'oidc-usermodel-property-mapper','config':{'user.attribute':'firstName','claim.name':'name','jsonType.label':'String','id.token.claim':'true','userinfo.token.claim':'true'}}]}],'users':[]}
+    realm={'realm':'fixture','enabled':True,'sslRequired':'none','accessTokenLifespan':30,'eventsEnabled':True,'enabledEventTypes':['LOGIN','CODE_TO_TOKEN','REFRESH_TOKEN'],'groups':[{'name':x} for x in ('Foundations:platform-team','Foundations:development-team','untrusted')],'clients':[{'clientId':'grafana-sso','secret':'fixture-secret','enabled':True,'protocol':'openid-connect','publicClient':False,'standardFlowEnabled':True,'fullScopeAllowed':True,'optionalClientScopes':['profile','email','groups','offline_access'],'redirectUris':['http://localhost:3000/login/generic_oauth'],'protocolMappers':[{'name':'groups','protocol':'openid-connect','protocolMapper':'oidc-group-membership-mapper','config':{'full.path':'false','claim.name':'groups','id.token.claim':'true','access.token.claim':'true','userinfo.token.claim':'true'}}, {'name':'fixture-email','protocol':'openid-connect','protocolMapper':'oidc-usermodel-property-mapper','config':{'user.attribute':'email','claim.name':'email','jsonType.label':'String','id.token.claim':'true','userinfo.token.claim':'true'}}, {'name':'fixture-login','protocol':'openid-connect','protocolMapper':'oidc-usermodel-property-mapper','config':{'user.attribute':'username','claim.name':'preferred_username','jsonType.label':'String','id.token.claim':'true','userinfo.token.claim':'true'}}, {'name':'fixture-name','protocol':'openid-connect','protocolMapper':'oidc-usermodel-property-mapper','config':{'user.attribute':'firstName','claim.name':'name','jsonType.label':'String','id.token.claim':'true','userinfo.token.claim':'true'}}]}],'users':[]}
     realm['clientScopes']=[{'name':scope,'protocol':'openid-connect','attributes':{'include.in.token.scope':'true'}} for scope in ('profile','email','groups','offline_access')]
+    realm['scopeMappings']=[{'clientScope':'offline_access','roles':['offline_access']}]
     for name,grp in [('operator','Foundations:platform-team'),('developer','Foundations:development-team'),('outsider','untrusted')]:
-        realm['users'].append({'username':name,'enabled':True,'emailVerified':True,'email':name+'@example.invalid','firstName':name,'lastName':'Fixture','groups':['/'+grp],'credentials':[{'type':'password','value':'fixture-password','temporary':False}]})
+        realm['users'].append({'username':name,'enabled':True,'emailVerified':True,'email':name+'@example.invalid','firstName':name,'lastName':'Fixture','groups':['/'+grp],'realmRoles':['offline_access'],'credentials':[{'type':'password','value':'fixture-password','temporary':False}]})
     cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'fixture-keycloak','namespace':NS},'data':{'realm.json':json.dumps(realm)}}
-    dep={'apiVersion':'apps/v1','kind':'Deployment','metadata':{'name':'fixture-keycloak','namespace':NS},'spec':{'replicas':1,'selector':{'matchLabels':{'app':'fixture-keycloak'}},'template':{'metadata':{'labels':{'app':'fixture-keycloak'}},'spec':{'containers':[{'name':'keycloak','image':'quay.io/keycloak/keycloak:26.4.7','args':['start-dev','--hostname=http://localhost:18080','--import-realm'],'ports':[{'containerPort':8080}],'readinessProbe':{'httpGet':{'path':'/realms/fixture/.well-known/openid-configuration','port':8080},'initialDelaySeconds':10,'periodSeconds':5},'volumeMounts':[{'name':'realm','mountPath':'/opt/keycloak/data/import'}]}],'volumes':[{'name':'realm','configMap':{'name':'fixture-keycloak'}}]}}}}
+    dep={'apiVersion':'apps/v1','kind':'Deployment','metadata':{'name':'fixture-keycloak','namespace':NS},'spec':{'replicas':1,'selector':{'matchLabels':{'app':'fixture-keycloak'}},'template':{'metadata':{'labels':{'app':'fixture-keycloak'}},'spec':{'containers':[{'name':'keycloak','image':'quay.io/keycloak/keycloak:26.4.7','args':['start-dev','--hostname=http://localhost:18080','--import-realm'],'env':[{'name':'KC_BOOTSTRAP_ADMIN_USERNAME','value':'fixture-admin'},{'name':'KC_BOOTSTRAP_ADMIN_PASSWORD','value':'fixture-admin-password'}],'ports':[{'containerPort':8080}],'readinessProbe':{'httpGet':{'path':'/realms/fixture/.well-known/openid-configuration','port':8080},'initialDelaySeconds':10,'periodSeconds':5},'volumeMounts':[{'name':'realm','mountPath':'/opt/keycloak/data/import'}]}],'volumes':[{'name':'realm','configMap':{'name':'fixture-keycloak'}}]}}}}
     svc={'apiVersion':'v1','kind':'Service','metadata':{'name':'fixture-keycloak','namespace':NS},'spec':{'selector':{'app':'fixture-keycloak'},'ports':[{'port':8080,'targetPort':8080}]}}
     run('kubectl','apply','-f','-',input=yaml.safe_dump_all([cm,dep,svc]))
 
@@ -104,6 +105,9 @@ def login_user(name,role):
             orgs=context.request.get('http://localhost:3000/api/user/orgs')
             assert orgs.status==200
             assert any(o['role']==role for o in orgs.json()),(name,orgs.json())
+            if name=='operator':
+                time.sleep(35)
+                assert context.request.get('http://localhost:3000/api/user').status==200
         browser.close()
     print('OIDC role check:',name,role)
 
@@ -115,6 +119,15 @@ def panels(dashboard):
     def count(items):
         return sum((0 if p.get('type')=='row' else 1)+count(p.get('panels',[])) for p in items)
     return count(dashboard.get('panels',[]))
+
+def scope_check():
+    with forwards():
+        for name,role in [('operator','Admin'),('developer','Viewer'),('outsider',None)]:login_user(name,role)
+        args=('kubectl','-n',NS,'exec','deploy/fixture-keycloak','--','/opt/keycloak/bin/kcadm.sh')
+        run(*args,'config','credentials','--server','http://localhost:8080','--realm','master','--user','fixture-admin','--password','fixture-admin-password')
+        events=json.loads(run(*args,'get','events','-r','fixture','-q','type=REFRESH_TOKEN'))
+        assert events,'No refresh token event observed after access token expiry'
+        print('Original OIDC scope request, group role checks, and real refresh token exchange passed')
 
 def provision_update():
     with forwards():
@@ -178,12 +191,12 @@ def verify(version=None,seed=False):
         if seed:
             api('POST','/api/dashboards/db',json={'dashboard':{'uid':'fixture-persisted','title':'Fixture persisted','schemaVersion':39,'panels':[]},'overwrite':True})
         assert api('GET','/api/dashboards/uid/fixture-persisted')['dashboard']['title']=='Fixture persisted'
-        for name,role in [('operator','Admin'),('developer','Viewer'),('outsider',None)]:login_user(name,role)
-        print('health, dashboards, datasource identities, persisted dashboard and OIDC role checks passed',h['version'])
+        print('health, dashboards, datasource identities and persisted dashboard checks passed',h['version'])
 if sys.argv[1]=='render':render()
 elif sys.argv[1]=='oidc-fixture':oidc_fixture()
 elif sys.argv[1]=='seed':verify(seed=True)
 elif sys.argv[1]=='verify':verify(sys.argv[2])
+elif sys.argv[1]=='scope-check': scope_check()
 elif sys.argv[1]=='provision-update': provision_update()
 elif sys.argv[1]=='datasource-fixture': datasource_fixture()
 elif sys.argv[1]=='datasource-checks': datasource_checks()
