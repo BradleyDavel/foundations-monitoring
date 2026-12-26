@@ -42,7 +42,7 @@ jobs:
           python .github/validation/grafana.py oidc-fixture
           kubectl -n monitoring rollout status deploy/fixture-keycloak --timeout=8m
           kubectl -n monitoring create secret generic foundations-monitoring --from-literal=GRAFANA_ADMIN_USER=admin --from-literal=GRAFANA_ADMIN_PASSWORD=fixture-admin-password --from-literal=GRAFANA_SSO_CLIENT_SECRET=fixture-secret
-          kubectl -n monitoring apply -f /tmp/grafana-old.yaml
+          kubectl -n monitoring apply --server-side --force-conflicts -f /tmp/grafana-old.yaml
           kubectl -n monitoring rollout status deployment/monitoring-grafana --timeout=8m
           python .github/validation/grafana.py seed
           pod=$(kubectl -n monitoring get pods -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].metadata.name}')
@@ -58,9 +58,13 @@ jobs:
             kubectl -n monitoring rollout status deployment/monitoring-grafana --timeout=8m
             python .github/validation/grafana.py verify "$version"
           done
-          kubectl -n monitoring apply -f /tmp/grafana-new.yaml
+          kubectl -n monitoring apply --server-side --force-conflicts -f /tmp/grafana-new.yaml
           kubectl -n monitoring rollout status deployment/monitoring-grafana --timeout=8m
           python .github/validation/grafana.py verify 13.4.1
+          python .github/validation/grafana.py datasource-fixture
+          kubectl -n monitoring rollout status deploy/fixture-sources --timeout=5m
+          kubectl -n monitoring rollout status deploy/fixture-pyroscope --timeout=5m
+          python .github/validation/grafana.py datasource-checks
           kubectl -n monitoring get deployment monitoring-grafana -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -F '13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7'
       - name: Diagnostics
         if: failure()

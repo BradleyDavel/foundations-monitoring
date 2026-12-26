@@ -100,6 +100,36 @@ def api(method,path,**kwargs):
     r=requests.request(method,'http://localhost:3000'+path,auth=('admin','fixture-admin-password'),timeout=15,**kwargs)
     r.raise_for_status();return r.json()
 
+def panels(dashboard):
+    def count(items):
+        return sum((0 if p.get('type')=='row' else 1)+count(p.get('panels',[])) for p in items)
+    return count(dashboard.get('panels',[]))
+
+def datasource_fixture():
+    src="import json, time\nfrom http.server import BaseHTTPRequestHandler,ThreadingHTTPServer\nfrom urllib.parse import urlparse, parse_qs\nclass Handler(BaseHTTPRequestHandler):\n    def do_POST(self): self.do_GET()\n    def do_GET(self):\n        p=urlparse(self.path).path; now=int(time.time())\n        v={'status':'success','data':{}}\n        if p.endswith('/api/v1/query') and '/loki/' not in p:\n            v['data']={'resultType':'vector','result':[{'metric':{'__name__':'up','job':'fixture'},'value':[now,'1']}]}\n        elif p.endswith('/api/v1/query_range') and '/loki/' not in p:\n            v['data']={'resultType':'matrix','result':[{'metric':{'__name__':'up','job':'fixture'},'values':[[now-60,'1'],[now,'1']]}]}\n        elif p.endswith('/api/v1/labels'):v['data']=['__name__','job']\n        elif p.endswith('/api/v1/label/job/values'):v['data']=['fixture']\n        elif p.endswith('/api/v1/status/buildinfo'):v['data']={'version':'3.8.0'}\n        elif p.endswith('/api/v1/series'):v['data']=[{'job':'fixture'}]\n        elif p.endswith('/loki/api/v1/query') or p.endswith('/loki/api/v1/query_range'):\n            v['data']={'resultType':'streams','result':[{'stream':{'job':'fixture'},'values':[[str(now*10**9),'fixture log line']]}],'stats':{}}\n        elif p.endswith('/loki/api/v1/labels'):v['data']=['job']\n        elif p.endswith('/loki/api/v1/label/job/values'):v['data']=['fixture']\n        elif p.endswith('/api/search'):v={'traces':[],'metrics':{'inspectedTraces':0}}\n        elif p.endswith('/api/search/tags'):v={'tagNames':['service.name']}\n        elif p.endswith('/api/echo'):v='echo'\n        elif p.endswith('/ready'):v='ready'\n        elif p.endswith('/api/status/buildinfo'):v={'version':'3.7.3'}\n        out=(v if isinstance(v,str) else json.dumps(v)).encode()\n        self.send_response(200); self.send_header('Content-Type','text/plain' if isinstance(v,str) else 'application/json'); self.end_headers();self.wfile.write(out)\nThreadingHTTPServer(('0.0.0.0',8080),Handler).serve_forever()\n"
+    cm={'apiVersion':'v1','kind':'ConfigMap','metadata':{'name':'fixture-sources','namespace':NS},'data':{'server.py':src}}
+    def deployment(name,image,port,extra):
+        c={'name':name,'image':image,'ports':[{'containerPort':port}],**extra}
+        return {'apiVersion':'apps/v1','kind':'Deployment','metadata':{'name':name,'namespace':NS},'spec':{'replicas':1,'selector':{'matchLabels':{'app':name}},'template':{'metadata':{'labels':{'app':name}},'spec':{'containers':[c]}}}}
+    def svc(name,app,port,target):
+        return {'apiVersion':'v1','kind':'Service','metadata':{'name':name,'namespace':NS},'spec':{'selector':{'app':app},'ports':[{'port':port,'targetPort':target}]}}
+    d=deployment('fixture-sources','python:3.13-alpine',8080,{'command':['python','/fixture/server.py'],'volumeMounts':[{'name':'fixture','mountPath':'/fixture'}],'readinessProbe':{'httpGet':{'path':'/ready','port':8080}}})
+    d['spec']['template']['spec']['volumes']=[{'name':'fixture','configMap':{'name':'fixture-sources'}}]
+    p=deployment('fixture-pyroscope','grafana/pyroscope:2.1.0',4040,{'args':['-analytics.reporting-enabled=false'],'readinessProbe':{'httpGet':{'path':'/ready','port':4040},'initialDelaySeconds':10}})
+    run('kubectl','apply','-f','-',input=yaml.safe_dump_all([cm,d,p,svc('monitoring-mimir-nginx','fixture-sources',80,8080),svc('central-monitoring-loki-gateway','fixture-sources',80,8080),svc('monitoring-tempo','fixture-sources',3200,8080),svc('pyroscope','fixture-pyroscope',4040,4040)]))
+
+def datasource_checks():
+    with forwards():
+        a=api('GET','/api/datasources/proxy/uid/prometheus/api/v1/query?query=up')
+        assert a['data']['result'][0]['value'][1]=='1',a
+        a=api('GET','/api/datasources/proxy/uid/loki/loki/api/v1/query_range?query=%7Bjob%3D%22fixture%22%7D')
+        assert 'fixture log line' in a['data']['result'][0]['values'][0],a
+        a=api('GET','/api/datasources/proxy/uid/tempo/api/search')
+        assert 'traces' in a,a
+        health=api('GET','/api/datasources/uid/pyroscope/health')
+        assert health.get('status','').lower()=='ok',health
+        print('Prometheus and Loki mocked query payloads, Tempo search, and real Pyroscope health passed')
+
 def verify(version=None,seed=False):
     with forwards():
         h=api('GET','/api/health'); assert h['database']=='ok',h
@@ -108,6 +138,9 @@ def verify(version=None,seed=False):
         assert len(dashboards)>=8,(h,dashboards)
         ds=api('GET','/api/datasources')
         assert {'prometheus','loki','tempo','pyroscope'} <= {x['uid'] for x in ds},ds
+        actual_panels={x['uid']:panels(api('GET','/api/dashboards/uid/'+x['uid'])['dashboard']) for x in dashboards if x['uid']!='fixture-persisted'}
+        if seed: pathlib.Path('/tmp/dashboard-panel-counts.json').write_text(json.dumps(actual_panels))
+        else: assert actual_panels==json.loads(pathlib.Path('/tmp/dashboard-panel-counts.json').read_text()),actual_panels
         if seed:
             api('POST','/api/dashboards/db',json={'dashboard':{'uid':'fixture-persisted','title':'Fixture persisted','schemaVersion':39,'panels':[]},'overwrite':True})
         assert api('GET','/api/dashboards/uid/fixture-persisted')['dashboard']['title']=='Fixture persisted'
@@ -117,3 +150,5 @@ if sys.argv[1]=='render':render()
 elif sys.argv[1]=='oidc-fixture':oidc_fixture()
 elif sys.argv[1]=='seed':verify(seed=True)
 elif sys.argv[1]=='verify':verify(sys.argv[2])
+elif sys.argv[1]=='datasource-fixture': datasource_fixture()
+elif sys.argv[1]=='datasource-checks': datasource_checks()
