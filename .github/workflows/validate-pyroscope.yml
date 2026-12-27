@@ -23,11 +23,11 @@ jobs:
           chmod +x /tmp/kind
           /tmp/kind create cluster --wait 3m
           kubectl create namespace monitoring
-          kubectl -n monitoring create deployment minio --image=minio/minio:RELEASE.2025-04-22T22-12-26Z -- /usr/bin/minio server /data
-          kubectl -n monitoring set env deployment/minio MINIO_ROOT_USER=fixtureaccess MINIO_ROOT_PASSWORD=fixturesecret
-          kubectl -n monitoring expose deployment minio --port 9000
+          kubectl -n monitoring create deployment minio --image=motoserver/moto:5.1.19
+          kubectl -n monitoring set env deployment/minio MOTO_S3_CUSTOM_ENDPOINTS=http://minio.monitoring.svc.cluster.local:5000
+          kubectl -n monitoring expose deployment minio --port 5000
           kubectl -n monitoring rollout status deployment/minio --timeout=180s
-          kubectl -n monitoring port-forward svc/minio 9000:9000 >/tmp/minio-pf.log 2>&1 &
+          kubectl -n monitoring port-forward svc/minio 9000:5000 >/tmp/minio-pf.log 2>&1 &
           python -m pip install boto3
           sleep 3
           python - <<'PY'
@@ -39,7 +39,7 @@ jobs:
           import yaml
           for src,dst in [('deploy/chart/region/uk.yaml','/tmp/region.yaml'),('deploy/chart/values.yaml','/tmp/base.yaml')]:
             yaml.safe_dump(yaml.safe_load(open(src))['pyroscope'],open(dst,'w'))
-          yaml.safe_dump({'pyroscope':{'serviceAccount':{'annotations':{'eks.amazonaws.com/role-arn':None}},'persistence':{'storageClassName':'standard'},'structuredConfig':{'storage':{'s3':{'endpoint':'minio.monitoring.svc.cluster.local:9000','region':'us-east-1','access_key_id':'fixtureaccess','secret_access_key':'fixturesecret','insecure':True}}}}},open('/tmp/test.yaml','w'))
+          yaml.safe_dump({'pyroscope':{'serviceAccount':{'annotations':{'eks.amazonaws.com/role-arn':None}},'persistence':{'storageClassName':'standard'},'structuredConfig':{'storage':{'s3':{'endpoint':'minio.monitoring.svc.cluster.local:5000','region':'us-east-1','access_key_id':'fixtureaccess','secret_access_key':'fixturesecret','insecure':True}}}}},open('/tmp/test.yaml','w'))
           PY
           cat >/tmp/profile.go <<'GO'
           package main
