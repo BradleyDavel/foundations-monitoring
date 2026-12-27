@@ -215,6 +215,8 @@ grafana:
 # MIMIR
 # -----------------------------------------------------------------------------
 mimir-distributed:
+  image:
+    tag: "2.17.12@sha256:16eae6cb98dc028e7356370bb58f38b93bb711e2a91c004694836d60d2c2f3fa"
   # "Small" scale profile: single replica for all components
   minio:
     enabled: false
