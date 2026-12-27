@@ -1,0 +1,129 @@
+name: Temporary Loki runtime validation
+on:
+  push:
+    branches: [validation/loki-runtime-20261227]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tools and disposable cluster
+        run: |
+          set -eux
+          curl -fsSL https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz | tar xz
+          sudo install linux-amd64/helm /usr/local/bin/helm
+          curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.9.0/helmfile_1.9.0_linux_amd64.tar.gz | tar xz
+          sudo install helmfile /usr/local/bin/helmfile
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64 -o /tmp/kind
+          sudo install /tmp/kind /usr/local/bin/kind
+          kind create cluster --wait 5m
+          kubectl create namespace monitoring
+          python -m pip install pyyaml requests boto3
+      - name: Render exact entry points
+        run: |
+          set -eux
+          mkdir /tmp/baseline
+          git archive ab79b10f0a44d7dc0b3729134c7ac67a5dc04f6b | tar x -C /tmp/baseline
+          for region in uk us; do
+            for mode in central spoke; do
+              REGION=$region MODE=$mode helmfile template --skip-deps > /tmp/$region-$mode-new.yaml
+              (cd /tmp/baseline; REGION=$region MODE=$mode helmfile template --skip-deps > /tmp/$region-$mode-old.yaml)
+            done
+          done
+          python tests/test_rendered_service_references.py
+          python .github/validation/loki.py
+      - name: Disposable S3 object store
+        run: |
+          set -eux
+          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- server /data
+          kubectl -n monitoring set env deployment/minio MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword123
+          kubectl -n monitoring expose deployment minio --port=9000
+          kubectl -n monitoring rollout status deployment/minio --timeout=5m
+          kubectl -n monitoring port-forward svc/minio 9000:9000 >/tmp/minio-pf.log 2>&1 &
+          python - <<'PY'
+          import boto3,time
+          s3=boto3.client("s3",endpoint_url="http://localhost:9000",aws_access_key_id="fixtureadmin",aws_secret_access_key="fixturepassword123",region_name="us-east-1")
+          for i in range(30):
+              try:
+                  s3.create_bucket(Bucket="foundations-monitoring")
+                  break
+              except Exception:
+                  if i==29: raise
+                  time.sleep(2)
+          PY
+      - name: Baseline, log write and upgrade
+        run: |
+          set -eux
+          kubectl -n monitoring apply --server-side --force-conflicts -f /tmp/loki-old.yaml
+          for item in $(kubectl -n monitoring get deployment,statefulset,daemonset -o name | grep central-monitoring-loki); do
+            kubectl -n monitoring rollout status "$item" --timeout=10m
+          done
+          kubectl -n monitoring port-forward svc/central-monitoring-loki-gateway 3100:80 >/tmp/loki-pf.log 2>&1 &
+          python - <<'PY'
+          import time,requests
+          url="http://127.0.0.1:3100"
+          for i in range(60):
+              try:
+                  r=requests.post(url+"/loki/api/v1/push",json={"streams":[{"stream":{"job":"upgrade-test","env":"prod"},"values":[[str(time.time_ns()),"before-upgrade"]]}]},timeout=10)
+                  if r.status_code==204: break
+              except requests.RequestException: pass
+              time.sleep(3)
+          else: raise RuntimeError("baseline push failed")
+          for i in range(60):
+              try:
+                  r=requests.get(url+"/loki/api/v1/query_range",params={"query":'{job="upgrade-test"}',"start":str(time.time_ns()-600_000_000_000),"end":str(time.time_ns())},timeout=10)
+                  if r.ok and "before-upgrade" in r.text: break
+              except requests.RequestException: pass
+              time.sleep(3)
+          else: raise RuntimeError("baseline query failed")
+          PY
+          sleep 100
+          kubectl -n monitoring get pvc -o json > /tmp/pvc-before.json
+          kubectl -n monitoring apply --server-side --force-conflicts -f /tmp/loki-new.yaml
+          for item in $(kubectl -n monitoring get deployment,statefulset,daemonset -o name | grep central-monitoring-loki); do
+            kubectl -n monitoring rollout status "$item" --timeout=10m
+          done
+          kubectl -n monitoring get pvc -o json > /tmp/pvc-after.json
+          kubectl -n monitoring get pods -o json > /tmp/pods-after.json
+          kubectl -n monitoring port-forward svc/central-monitoring-loki-gateway 3101:80 >/tmp/loki-pf-new.log 2>&1 &
+          python - <<'PY'
+          import time,requests,json
+          def pvcs(path):
+              return {x["metadata"]["name"]:x["metadata"]["uid"] for x in json.load(open(path))["items"]}
+          assert pvcs("/tmp/pvc-before.json")==pvcs("/tmp/pvc-after.json")
+          pods=json.load(open("/tmp/pods-after.json"))["items"]
+          images=[c["image"] for p in pods for c in p["spec"]["containers"] if "grafana/loki" in c["image"]]
+          assert images and all("@sha256:" in x for x in images),images
+          assert all(x.endswith(("4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e","2f68b6884874ad79c0dc1b26b55d997575df243455d80bd78065acab7a3e0d09")) for x in images),images
+          url="http://127.0.0.1:3101"
+          for i in range(60):
+              try:
+                  r=requests.post(url+"/loki/api/v1/push",json={"streams":[{"stream":{"job":"upgrade-test","env":"prod"},"values":[[str(time.time_ns()),"after-upgrade"]]}]},timeout=10)
+                  if r.status_code==204: break
+              except requests.RequestException: pass
+              time.sleep(3)
+          else: raise RuntimeError("candidate push failed")
+          for i in range(60):
+              try:
+                  r=requests.get(url+"/loki/api/v1/query_range",params={"query":'{job="upgrade-test"}',"start":str(time.time_ns()-1800_000_000_000),"end":str(time.time_ns())},timeout=10)
+                  if r.ok and "before-upgrade" in r.text and "after-upgrade" in r.text:
+                      print("Persistence, new logs and pinned runtime verified")
+                      break
+              except requests.RequestException: pass
+              time.sleep(3)
+          else: raise RuntimeError("pre/post-upgrade query failed")
+          PY
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n monitoring get pods,pvc,svc
+          kubectl -n monitoring get events --sort-by=.lastTimestamp | tail -50 || true
+          for pod in $(kubectl -n monitoring get pods -o name | grep -E 'loki|minio'); do
+            kubectl -n monitoring logs "$pod" --all-containers --tail=40 || true
+          done
