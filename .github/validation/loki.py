@@ -3,7 +3,9 @@ from pathlib import Path
 def k(*args, **kw): return subprocess.check_output(["kubectl","-n","monitoring",*args], text=True, **kw)
 def docs(path): return [d for d in yaml.safe_load_all(Path(path).read_text()) if isinstance(d,dict)]
 def key(d): return (d["kind"],d["metadata"].get("namespace","monitoring"),d["metadata"]["name"])
-def loki(d): return d["metadata"].get("name","").startswith("central-monitoring-loki")
+def loki(d):
+    m=d["metadata"]
+    return m.get("name","").startswith("central-monitoring-loki") or m.get("labels",{}).get("app.kubernetes.io/name")=="loki" or m.get("name")=="loki"
 def replace_image(o):
     if isinstance(o,dict):
         return {k: ("LOKI_VERSION" if k=="app.kubernetes.io/version" and str(v) in ("3.7.3","3.7.11") else "LOKI_IMAGE" if k=="image" and isinstance(v,str) and ("grafana/loki:" in v or "grafana/loki@" in v or "grafana/loki-canary:" in v or "grafana/loki-canary@" in v) else replace_image(v)) for k,v in o.items()}
@@ -46,4 +48,6 @@ for label in ("old","new"):
                 claim["spec"]["resources"]["requests"]["storage"]="1Gi"
         result.append(d)
     assert len(result)>10
+    assert any(d["kind"]=="ServiceAccount" and d["metadata"]["name"]=="loki" for d in result)
+    assert any(d["kind"]=="ConfigMap" and "config.yaml" in d.get("data",{}) for d in result)
     Path(f"/tmp/loki-{label}.yaml").write_text(yaml.safe_dump_all(result))
