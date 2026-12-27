@@ -472,6 +472,8 @@ tempo:
 # -----------------------------------------------------------------------------
 pyroscope:
   pyroscope:
+    image:
+      tag: "2.4.5"
     fullnameOverride: pyroscope
     serviceAccount:
       create: true

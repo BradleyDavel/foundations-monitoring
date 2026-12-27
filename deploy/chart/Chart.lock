@@ -13,7 +13,7 @@ dependencies:
   version: 1.24.4
 - name: pyroscope
   repository: https://grafana.github.io/helm-charts
-  version: 2.5.1
+  version: 2.4.4
 - name: alloy
   repository: https://grafana.github.io/helm-charts
   version: 0.12.6
@@ -23,5 +23,5 @@ dependencies:
 - name: prometheus-node-exporter
   repository: https://prometheus-community.github.io/helm-charts
   version: 4.52.1
-digest: sha256:a096bc6af115ebcac9da30e20ccd031cfe24276f4c98fc097334710937d2ac1e
-generated: "2026-12-27T14:37:55.338401+00:00"
+digest: sha256:5c597c5009d89253fc11ac2b5eb761df64b86711ad1417ced7132ccd2bb4cab4
+generated: "2026-12-27T14:41:55.608619+00:00"
