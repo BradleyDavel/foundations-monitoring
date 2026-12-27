@@ -41,7 +41,7 @@ jobs:
       - name: Disposable S3 object store
         run: |
           set -eux
-          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- server /data
+          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- /usr/bin/minio server /data
           kubectl -n monitoring set env deployment/minio MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword123
           kubectl -n monitoring expose deployment minio --port=9000
           kubectl -n monitoring rollout status deployment/minio --timeout=5m
