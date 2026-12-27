@@ -457,6 +457,7 @@ data:
     otelcol.processor.batch "traces" {
       timeout = "1s"
       send_batch_size = 8192
+      send_batch_max_size = 0
 
       output {
         traces = [otelcol.exporter.otlphttp.tempo.input]
