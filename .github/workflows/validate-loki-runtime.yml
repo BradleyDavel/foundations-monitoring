@@ -29,7 +29,7 @@ jobs:
         run: |
           set -eux
           mkdir /tmp/baseline
-          git archive ab79b10f0a44d7dc0b3729134c7ac67a5dc04f6b | tar x -C /tmp/baseline
+          git archive 892faf2e2c883077c0ed05339529d72107a3ecef | tar x -C /tmp/baseline
           for region in uk us; do
             for mode in central spoke; do
               REGION=$region MODE=$mode helmfile template --skip-deps > /tmp/$region-$mode-new.yaml
