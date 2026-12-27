@@ -1,0 +1,81 @@
+name: Validate Alloy runtime
+on:
+  push:
+    branches: [validation/alloy-20261227]
+permissions:
+  contents: read
+jobs:
+  pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [central, spoke]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Isolated cluster and test tools
+        run: |
+          set -eux
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.30.0/kind-linux-amd64 -o /tmp/kind
+          chmod +x /tmp/kind
+          /tmp/kind create cluster --wait 120s
+          curl -fsSL https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz | tar -xz -C /tmp
+          sudo install /tmp/linux-amd64/helm /usr/local/bin/helm
+          python -m pip install pyyaml
+          git worktree add --detach /tmp/baseline 691a907567ad6cbff7dce4c16c1568876a168bed
+          kubectl create namespace monitoring
+          kubectl -n monitoring create configmap fixture --from-file=fixture.py=.github/validation/alloy-fixture.py
+          kubectl -n monitoring run fixture --image=python:3.12-slim --port=8080 --labels='com.foundations.category=backend,com.foundations.port=8080,com.foundations.service=fixture' --overrides='{"spec":{"containers":[{"name":"fixture","image":"python:3.12-slim","command":["sh","-c","pip install python-snappy==0.7.3 && python /fixture/fixture.py"],"ports":[{"containerPort":8080}],"readinessProbe":{"tcpSocket":{"port":8080},"initialDelaySeconds":2,"periodSeconds":2},"volumeMounts":[{"name":"fixture","mountPath":"/fixture"}]}],"volumes":[{"name":"fixture","configMap":{"name":"fixture"}}]}}'
+          kubectl -n monitoring expose pod fixture --port=8080
+          kubectl -n monitoring wait pod/fixture --for=condition=Ready --timeout=180s
+          kubectl -n monitoring port-forward svc/fixture 18080:8080 >/tmp/forward-fixture.log 2>&1 &
+          for i in $(seq 1 20); do curl -fsS http://localhost:18080/metrics && break; sleep 1; done
+          curl -fsS http://localhost:18080/metrics
+      - name: Real chart baseline-to-candidate pipeline
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -eux
+          for phase in baseline candidate; do
+            if [ "$phase" = baseline ]; then source=/tmp/baseline; else source=$GITHUB_WORKSPACE; fi
+            chart="$source/deploy/chart"
+            # Render repository release configuration, changing only endpoints to local mock sinks.
+            helm template monitoring "$chart" --namespace monitoring -f "$chart/region/uk.yaml" -f "$chart/values.yaml" --set "central.enabled=$([ "$MODE" = central ] && echo true || echo false),remote.enabled=$([ "$MODE" = spoke ] && echo true || echo false)" --set global.clusterName=fixture-cluster,global.environment=fixture-env,global.accountName=fixture-account,global.region=fixture-region --set endpoints.mimirRemoteWriteUrl=http://fixture.monitoring.svc:8080/api/v1/push,endpoints.lokiPushUrl=http://fixture.monitoring.svc:8080/loki/api/v1/push,endpoints.tempoOtlpUrl=http://fixture.monitoring.svc:8080,endpoints.pyroscopeUrl=http://fixture.monitoring.svc:8080 --set tempo.tempo.metricsGenerator.remoteWriteUrl=http://monitoring-mimir-nginx.monitoring.svc.cluster.local/api/v1/push > /tmp/umbrella.yaml
+            python - <<'PY'
+          import yaml
+          objs=[d for d in yaml.safe_load_all(open('/tmp/umbrella.yaml')) if d and d.get('metadata',{}).get('name')=='central-monitoring-alloy-config' and d['kind']=='ConfigMap']
+          assert len(objs)==1
+          yaml.safe_dump(objs[0],open('/tmp/config.yaml','w'))
+          PY
+            kubectl -n monitoring apply -f /tmp/config.yaml
+            python - "$chart" <<'PY'
+          import yaml,sys
+          chart=sys.argv[1]
+          v=yaml.safe_load(open(chart+'/values.yaml'))['alloy']
+          yaml.safe_dump(v,open('/tmp/alloy-values.yaml','w'))
+          PY
+            archive=$(find "$chart/charts" -name 'alloy-*.tgz')
+            helm upgrade --install monitoring "$archive" --namespace monitoring -f /tmp/alloy-values.yaml --wait --timeout 4m
+            kubectl -n monitoring rollout status deploy/alloy --timeout=180s
+            echo "$phase image: $(kubectl -n monitoring get deploy alloy -o jsonpath='{.spec.template.spec.containers[0].image}')"
+            if [ "$phase" = candidate ]; then kubectl -n monitoring exec deploy/alloy -c alloy -- /bin/alloy validate --stability.level=public-preview /etc/alloy/config.alloy; fi
+            kubectl -n monitoring port-forward svc/alloy 14318:4318 14040:4040 >/tmp/forward-alloy.log 2>&1 &
+            portpid=$!
+            sleep 4
+            PHASE="$phase" python .github/validation/alloy-probe.py
+            kill "$portpid"
+          done
+      - name: Diagnostics
+        if: always()
+        run: |
+          kubectl -n monitoring get pods -o wide || true
+          for pod in $(kubectl -n monitoring get pods -l app.kubernetes.io/name=alloy -o name); do
+            kubectl -n monitoring describe "$pod" || true
+            kubectl -n monitoring logs "$pod" -c alloy --tail=100 || true
+            kubectl -n monitoring logs "$pod" -c alloy --previous --tail=100 || true
+          done
+          kubectl -n monitoring logs fixture --tail=30 || true
