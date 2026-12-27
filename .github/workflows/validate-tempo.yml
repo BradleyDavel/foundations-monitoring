@@ -108,7 +108,7 @@ jobs:
           payload={'resourceSpans':[{'resource':{'attributes':[attr('service.name',svc),attr('cluster','kind'),attr('env','test')]},'scopeSpans':[{'scope':{'name':'fixture'},'spans':[{'traceId':traceid,'spanId':spanid,'name':'fixture-operation','kind':2,'startTimeUnixNano':str(now-10000000),'endTimeUnixNano':str(now),'attributes':[attr('http.request.method','GET'),attr('http.route','/fixture')],'status':{'code':1}}]}]}]}
           def query_trace(t):
             r=requests.get('http://localhost:13200/api/traces/'+t,timeout=10)
-            return r.status_code==200 and t.lower() in r.text.lower()
+            return r.status_code==200 and 'fixture-operation' in r.text
           def remote_metric(service):
             q='traces_spanmetrics_calls_total{service="'+service+'"}'
             r=requests.get('http://localhost:19090/api/v1/query',params={'query':q},timeout=10)
@@ -134,10 +134,10 @@ jobs:
           print('S3 persisted blocks',keys(),flush=True)
           
           PY
-          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- server /data
+          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- /usr/bin/minio server /data
           kubectl -n monitoring set env deployment/minio MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword
           kubectl -n monitoring expose deployment/minio --port=9000
-          kubectl -n monitoring create deployment monitoring-mimir-nginx --image=prom/prometheus:v3.5.0 -- --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
+          kubectl -n monitoring create deployment monitoring-mimir-nginx --image=prom/prometheus:v3.5.0 -- /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
           kubectl -n monitoring expose deployment monitoring-mimir-nginx --port=9090
           kubectl -n monitoring rollout status deployment/minio --timeout=5m
           kubectl -n monitoring rollout status deployment/monitoring-mimir-nginx --timeout=5m
