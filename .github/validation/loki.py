@@ -6,7 +6,7 @@ def key(d): return (d["kind"],d["metadata"].get("namespace","monitoring"),d["met
 def loki(d): return d["metadata"].get("name","").startswith("central-monitoring-loki")
 def replace_image(o):
     if isinstance(o,dict):
-        return {k: ("LOKI_IMAGE" if k=="image" and isinstance(v,str) and ("grafana/loki:" in v or "grafana/loki@" in v or "grafana/loki-canary:" in v or "grafana/loki-canary@" in v) else replace_image(v)) for k,v in o.items()}
+        return {k: ("LOKI_VERSION" if k=="app.kubernetes.io/version" and str(v) in ("3.7.3","3.7.11") else "LOKI_IMAGE" if k=="image" and isinstance(v,str) and ("grafana/loki:" in v or "grafana/loki@" in v or "grafana/loki-canary:" in v or "grafana/loki-canary@" in v) else replace_image(v)) for k,v in o.items()}
     if isinstance(o,list): return [replace_image(v) for v in o]
     return o
 for region in ("uk","us"):
@@ -15,8 +15,10 @@ for region in ("uk","us"):
     new={key(d):d for d in docs(f"/tmp/{region}-{mode}-new.yaml")}
     assert old.keys()==new.keys()
     for id,d in new.items():
+        if d.get("kind") in ("Deployment","StatefulSet","DaemonSet","Service"):
+            assert d["spec"].get("selector")==old[id]["spec"].get("selector"),id
         assert replace_image(d)==replace_image(old[id]), (region,mode,id)
-    print(region,mode,len(new),"identities and non-image manifest content unchanged")
+    print(region,mode,len(new),"identities, selectors and configuration unchanged; only Loki images and version labels changed")
 for label in ("old","new"):
     result=[]
     for d in docs(f"/tmp/uk-central-{label}.yaml"):
