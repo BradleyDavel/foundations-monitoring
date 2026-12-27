@@ -52,9 +52,15 @@ jobs:
               changes=[k for k in old if old[k]!=new[k]]
               if mode=='spoke': assert not changes,changes
               else:
-                assert changes==[('StatefulSet','monitoring','monitoring-tempo')],changes
-                a=old[changes[0]]['spec']['template']['spec']['containers'][0]
-                b=new[changes[0]]['spec']['template']['spec']['containers'][0]
+                assert set(changes)=={('ServiceAccount','monitoring','tempo'),('ConfigMap','monitoring','tempo'),('Service','monitoring','monitoring-tempo'),('StatefulSet','monitoring','monitoring-tempo')},changes
+                for k in changes:
+                  assert old[k]['metadata']['labels']['app.kubernetes.io/version']=='2.9.0'
+                  assert new[k]['metadata']['labels']['app.kubernetes.io/version']=='2.10.11'
+                  old[k]['metadata']['labels']['app.kubernetes.io/version']='2.10.11'
+                k=('StatefulSet','monitoring','monitoring-tempo')
+                old[k]['spec']['template']['metadata']['annotations']['checksum/config']=new[k]['spec']['template']['metadata']['annotations']['checksum/config']
+                a=old[k]['spec']['template']['spec']['containers'][0]
+                b=new[k]['spec']['template']['spec']['containers'][0]
                 assert a['image'].endswith(':2.9.0'),a
                 assert b['image'].endswith(':2.10.11@sha256:e9b87299373f864bcab2ec24e7c65a02569128587f7db375fd2f6d7a0cd2a745'),b
                 a['image']=b['image']
