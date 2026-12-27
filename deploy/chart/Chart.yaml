@@ -32,7 +32,7 @@ dependencies:
   condition: central.enabled
 
 - name: alloy
-  version: 0.12.6
+  version: 1.17.0
   repository: https://grafana.github.io/helm-charts
   condition: alloy.enabled
 
