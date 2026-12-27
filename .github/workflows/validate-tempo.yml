@@ -68,7 +68,7 @@ jobs:
                   cfg=yaml.safe_load(d['data']['tempo.yaml'])
                   assert cfg['storage']['trace']['backend']=='s3'
                   assert cfg['metrics_generator']['storage']['remote_write'][0]['url']=='http://monitoring-mimir-nginx.monitoring.svc.cluster.local/api/v1/push'
-                  cfg['storage']['trace']['s3'].update(endpoint='minio.monitoring.svc.cluster.local:9000',bucket='fixture',region='us-east-1',access_key='fixtureadmin',secret_key='fixturepassword',insecure=True,forcepathstyle=True)
+                  cfg['storage']['trace']['s3'].update(endpoint='minio.monitoring.svc.cluster.local:5000',bucket='fixture',region='us-east-1',access_key='fixtureadmin',secret_key='fixturepassword',insecure=True,forcepathstyle=True)
                   cfg['storage']['trace']['blocklist_poll']='5s'
                   cfg['ingester'].update(max_block_duration='15s',trace_idle_period='5s',flush_check_period='5s',complete_block_timeout='1s')
                   cfg['metrics_generator']['storage']['remote_write'][0]['url']='http://monitoring-mimir-nginx.monitoring.svc.cluster.local:9090/api/v1/write'
@@ -134,14 +134,13 @@ jobs:
           print('S3 persisted blocks',keys(),flush=True)
           
           PY
-          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- /usr/bin/minio server /data
-          kubectl -n monitoring set env deployment/minio MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword
-          kubectl -n monitoring expose deployment/minio --port=9000
+          kubectl -n monitoring create deployment minio --image=motoserver/moto:5.1.19
+          kubectl -n monitoring expose deployment/minio --port=5000
           kubectl -n monitoring create deployment monitoring-mimir-nginx --image=prom/prometheus:v3.5.0 -- /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
           kubectl -n monitoring expose deployment monitoring-mimir-nginx --port=9090
           kubectl -n monitoring rollout status deployment/minio --timeout=5m
           kubectl -n monitoring rollout status deployment/monitoring-mimir-nginx --timeout=5m
-          kubectl -n monitoring port-forward svc/minio 19000:9000 >/tmp/minio-pf 2>&1 &
+          kubectl -n monitoring port-forward svc/minio 19000:5000 >/tmp/minio-pf 2>&1 &
           python /tmp/probe.py bucket
           kubectl -n monitoring apply -f /tmp/tempo-old.yaml
           kubectl -n monitoring rollout status statefulset/monitoring-tempo --timeout=8m
