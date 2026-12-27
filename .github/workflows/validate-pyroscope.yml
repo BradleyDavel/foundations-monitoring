@@ -1,0 +1,111 @@
+name: Validate Pyroscope upgrade
+on:
+  push:
+    branches: [validation/pyroscope-final-20261227]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Upgrade and test
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git show a789eaf32e3557dbb8d72f1501d1270df18b4a38:deploy/chart/charts/pyroscope-2.1.0.tgz > /tmp/old.tgz
+          test "$(git diff --name-only 1d1f6aba225220026001e6931200dd1c72aea559 HEAD)" = .github/workflows/validate-pyroscope.yml
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.29.0/kind-linux-amd64 -o /tmp/kind
+          chmod +x /tmp/kind
+          /tmp/kind create cluster --wait 3m
+          kubectl create namespace monitoring
+          kubectl -n monitoring create deployment minio --image=motoserver/moto:5.1.19
+          kubectl -n monitoring set env deployment/minio MOTO_S3_CUSTOM_ENDPOINTS=http://minio.monitoring.svc.cluster.local:5000
+          kubectl -n monitoring expose deployment minio --port 5000
+          kubectl -n monitoring rollout status deployment/minio --timeout=180s
+          kubectl -n monitoring port-forward svc/minio 9000:5000 >/tmp/minio-pf.log 2>&1 &
+          python -m pip install boto3
+          sleep 3
+          python - <<'PY'
+          import boto3
+          s=boto3.client('s3',endpoint_url='http://127.0.0.1:9000',aws_access_key_id='fixtureaccess',aws_secret_access_key='fixturesecret',region_name='us-east-1')
+          s.create_bucket(Bucket='foundations-monitoring')
+          PY
+          python - <<'PY'
+          import yaml
+          for src,dst in [('deploy/chart/region/uk.yaml','/tmp/region.yaml'),('deploy/chart/values.yaml','/tmp/base.yaml')]:
+            yaml.safe_dump(yaml.safe_load(open(src))['pyroscope'],open(dst,'w'))
+          yaml.safe_dump({'pyroscope':{'serviceAccount':{'annotations':{'eks.amazonaws.com/role-arn':None}},'persistence':{'storageClassName':'standard'},'structuredConfig':{'storage':{'s3':{'endpoint':'minio.monitoring.svc.cluster.local:5000','region':'us-east-1','access_key_id':'fixtureaccess','secret_access_key':'fixturesecret','insecure':True}}}}},open('/tmp/test.yaml','w'))
+          PY
+          cat >/tmp/profile.go <<'GO'
+          package main
+          import ("os";"runtime/pprof";"time")
+          func burnCPU(){end:=time.Now().Add(time.Second*2);for time.Now().Before(end){}}
+          func main(){f,_:=os.Create("/tmp/profile.pb.gz"); pprof.StartCPUProfile(f);burnCPU();pprof.StopCPUProfile();f.Close()}
+          GO
+          cat >/tmp/check.py <<'PY'
+          import base64,json,urllib.request,time,sys,uuid
+          phase,action=sys.argv[1:]
+          def rpc(path,payload):
+            req=urllib.request.Request('http://localhost:4040/'+path,data=json.dumps(payload).encode(),headers={'Content-Type':'application/json','Connect-Protocol-Version':'1'})
+            return json.load(urllib.request.urlopen(req,timeout=20))
+          if action=='push':
+            p=base64.b64encode(open('/tmp/profile.pb.gz','rb').read()).decode()
+            rpc('push.v1.PusherService/Push',{'series':[{'labels':[{'name':'__name__','value':'process_cpu'},{'name':'service_name','value':phase}],'samples':[{'rawProfile':p,'ID':str(uuid.uuid4())}]}]})
+          for i in range(45):
+            try:
+              now=int(time.time()*1000)
+              q=rpc('querier.v1.QuerierService/SelectMergeStacktraces',{'profileTypeID':'process_cpu:cpu:nanoseconds:cpu:nanoseconds','labelSelector':'{service_name="'+phase+'"}','start':str(now-1800000),'end':str(now+10000)})
+              print(q,flush=True)
+              assert int(q['flamegraph']['total'])>0 and any('burnCPU' in x for x in q['flamegraph']['names'])
+              break
+            except Exception as e:
+              print(e,flush=True);time.sleep(5)
+          else: raise AssertionError('profile query did not return fixture')
+          PY
+          deploy() {
+            helm upgrade --install monitoring "$1" -n monitoring -f /tmp/region.yaml -f /tmp/base.yaml -f /tmp/test.yaml --wait --timeout 8m
+            kubectl -n monitoring rollout status statefulset/pyroscope --timeout=180s
+            kubectl -n monitoring get pods -o wide
+          }
+          forward() {
+            kubectl -n monitoring port-forward svc/pyroscope 4040:4040 >/tmp/pyro-pf.log 2>&1 &
+            PF=$!
+            for i in {1..30}; do curl -fsS localhost:4040/ready && return; sleep 2; done
+            return 1
+          }
+          cp /tmp/base.yaml /tmp/candidate-base.yaml
+          python -c "import yaml; p='/tmp/base.yaml'; d=yaml.safe_load(open(p)); d['pyroscope']['image']['tag']='2.1.0'; yaml.safe_dump(d,open(p,'w'))"
+          deploy /tmp/old.tgz
+          kubectl -n monitoring get sts pyroscope -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -Fx grafana/pyroscope:2.1.0
+          pvc_uid=$(kubectl -n monitoring get pvc data-pyroscope-0 -o jsonpath='{.metadata.uid}')
+          sts_uid=$(kubectl -n monitoring get sts pyroscope -o jsonpath='{.metadata.uid}')
+          forward
+          go run /tmp/profile.go
+          python /tmp/check.py old-fixture push
+          kill "$PF"
+          cp /tmp/candidate-base.yaml /tmp/base.yaml
+          deploy deploy/chart/charts/pyroscope-2.4.4.tgz
+          test "$pvc_uid" = "$(kubectl -n monitoring get pvc data-pyroscope-0 -o jsonpath='{.metadata.uid}')"
+          test "$sts_uid" = "$(kubectl -n monitoring get sts pyroscope -o jsonpath='{.metadata.uid}')"
+          kubectl -n monitoring get sts pyroscope -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -Fx grafana/pyroscope:2.4.5
+          forward
+          python /tmp/check.py old-fixture query
+          go run /tmp/profile.go
+          python /tmp/check.py new-fixture push
+          kill "$PF"
+          kubectl -n monitoring delete pod pyroscope-0
+          kubectl -n monitoring rollout status statefulset/pyroscope --timeout=180s
+          forward
+          python /tmp/check.py old-fixture query
+          python /tmp/check.py new-fixture query
+      - name: Diagnostics
+        if: always()
+        run: |
+          kubectl -n monitoring get pods,svc,pvc || true
+          kubectl -n monitoring logs statefulset/pyroscope --tail=100 || true
+          kubectl -n monitoring get events --sort-by=.lastTimestamp | tail -30 || true
