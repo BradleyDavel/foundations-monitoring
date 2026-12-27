@@ -1,0 +1,149 @@
+name: Temporary Mimir upgrade validation
+on:
+  push:
+    branches: [validation/mimir-20261227]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Setup
+        run: |
+          set -eux
+          curl -fsSL https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz | tar xz
+          sudo install linux-amd64/helm /usr/local/bin/helm
+          curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.9.0/helmfile_1.9.0_linux_amd64.tar.gz | tar xz
+          sudo install helmfile /usr/local/bin/helmfile
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64 -o /tmp/kind
+          sudo install /tmp/kind /usr/local/bin/kind
+          kind create cluster --wait 5m
+          kubectl create namespace monitoring
+          python -m pip install pyyaml requests python-snappy boto3
+      - name: Render exact entry points and isolate Mimir
+        run: |
+          set -eux
+          mkdir /tmp/base
+          git archive ab79b10f0a44d7dc0b3729134c7ac67a5dc04f6b | tar x -C /tmp/base
+          for region in uk us; do
+            for mode in central spoke; do
+              REGION=$region MODE=$mode helmfile template > /tmp/$region-$mode-new.yaml
+              (cd /tmp/base; REGION=$region MODE=$mode helmfile template > /tmp/$region-$mode-old.yaml)
+            done
+          done
+          python - <<'PY'
+          import yaml, pathlib
+          patch='grafana/mimir:2.17.12@sha256:16eae6cb98dc028e7356370bb58f38b93bb711e2a91c004694836d60d2c2f3fa'
+          for region in ['uk','us']:
+            for mode in ['central','spoke']:
+              new=pathlib.Path(f'/tmp/{region}-{mode}-new.yaml').read_text()
+              old=pathlib.Path(f'/tmp/{region}-{mode}-old.yaml').read_text()
+              assert list(yaml.safe_load_all(new.replace(patch,'grafana/mimir:2.17.0')))==list(yaml.safe_load_all(old)), (region,mode)
+              if mode=='central': assert patch in new
+          print('Exact renders differ only by Mimir image')
+          for root,ver in [('/tmp/base','old'),('.','new')]:
+            cfg=yaml.safe_load(open(root+'/deploy/chart/values.yaml'))['mimir-distributed']
+            reg=yaml.safe_load(open(root+'/deploy/chart/region/uk.yaml'))['mimir-distributed']
+            def merge(a,b):
+              for k,v in b.items():
+                if isinstance(v,dict) and isinstance(a.get(k),dict): merge(a[k],v)
+                else: a[k]=v
+            merge(cfg,reg)
+            cfg['serviceAccount']['annotations']={}
+            cfg['alertmanager']={'zoneAwareReplication':{'enabled':False}}
+            s={'endpoint':'fixture-s3.monitoring.svc.cluster.local:9000','region':'us-east-1','bucket_name':'fixture','access_key_id':'fixtureadmin','secret_access_key':'fixturepassword','insecure':True}
+            c=cfg['mimir']['structuredConfig']
+            c['common']['storage']['s3']=s
+            for k in ['blocks_storage','ruler_storage','alertmanager_storage']:
+              c[k]['s3']=dict(s)
+            # Use local dynamic storage, not cloud storage credentials.
+            for k in ['ingester','store_gateway','compactor','alertmanager']:
+              cfg.setdefault(k,{}).setdefault('persistentVolume',{})['storageClass']='standard'
+            yaml.safe_dump(cfg,open('/tmp/'+ver+'.yaml','w'))
+          PY
+      - name: Synthetic S3
+        run: |
+          set -eux
+          kubectl -n monitoring create deployment fixture-s3 --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- minio server /data
+          kubectl -n monitoring set env deployment/fixture-s3 MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword
+          kubectl -n monitoring expose deployment fixture-s3 --port=9000
+          kubectl -n monitoring rollout status deployment/fixture-s3 --timeout=5m
+          kubectl -n monitoring port-forward svc/fixture-s3 19000:9000 >/tmp/s3port.log 2>&1 &
+          python - <<'PY'
+          import boto3,time
+          s=boto3.client('s3',endpoint_url='http://localhost:19000',aws_access_key_id='fixtureadmin',aws_secret_access_key='fixturepassword',region_name='us-east-1')
+          for i in range(60):
+            try: s.create_bucket(Bucket='fixture'); break
+            except Exception:
+              if i==59: raise
+              time.sleep(2)
+          PY
+      - name: Baseline and image-only upgrade
+        run: |
+          set -eux
+          helm upgrade --install monitoring /tmp/base/deploy/chart/charts/mimir-distributed-5.8.0.tgz -n monitoring -f /tmp/old.yaml --wait --timeout 10m
+          kubectl -n monitoring port-forward svc/monitoring-mimir-nginx 18080:80 >/tmp/port.log 2>&1 &
+          python - <<'PY'
+          import requests,snappy,struct,time,json
+          def varint(n):
+            b=bytearray()
+            while n>127: b.append((n&127)|128);n>>=7
+            b.append(n);return bytes(b)
+          def f(i,s):return varint(i*8+2)+varint(len(s))+s
+          def metric(n,v):return f(1,n.encode())+f(2,v.encode())
+          ts=int(time.time()*1000)
+          open('/tmp/seed-time','w').write(str(ts))
+          hdr={'X-Scope-OrgID':'fixture-a','Content-Type':'application/x-protobuf','Content-Encoding':'snappy','X-Prometheus-Remote-Write-Version':'0.1.0'}
+          sample=b'\x09'+struct.pack('<d',42)+b'\x10'+varint(ts)
+          body=snappy.compress(f(1,f(1,metric('__name__','foundation_fixture'))+f(2,sample)))
+          base='http://localhost:18080'
+          for _ in range(90):
+            try:
+              r=requests.post(base+'/api/v1/push',headers=hdr,data=body,timeout=10)
+              if r.ok:break
+            except requests.RequestException:pass
+            time.sleep(2)
+          else:raise RuntimeError('remote write failed')
+          r=requests.post(base+'/api/v1/alerts',headers={'X-Scope-OrgID':'fixture-a'},data='alertmanager_config: |\n  route:\n    receiver: fixture\n  receivers:\n    - name: fixture\ntemplate_files: {}\n')
+          assert r.ok,r.text
+          r=requests.get(base+'/api/v1/alerts',headers={'X-Scope-OrgID':'fixture-a'})
+          assert r.ok and 'fixture' in r.text,r.text
+          PY
+          kubectl -n monitoring get pvc -o json > /tmp/pre-pvcs.json
+          helm upgrade monitoring deploy/chart/charts/mimir-distributed-5.8.0.tgz -n monitoring -f /tmp/new.yaml --wait --timeout 10m
+          kubectl -n monitoring get pods,pvc
+          kubectl -n monitoring get pvc -o json >/tmp/post-pvcs.json
+          python - <<'PY'
+          import requests,time,json
+          base='http://localhost:18080'
+          ts=int(open('/tmp/seed-time').read())/1000
+          for _ in range(90):
+            try:
+              r=requests.get(base+'/prometheus/api/v1/query',headers={'X-Scope-OrgID':'fixture-a'},params={'query':'foundation_fixture','time':ts},timeout=10)
+              if r.ok and r.json()['data']['result'] and r.json()['data']['result'][0]['value'][1]=='42':break
+            except requests.RequestException:pass
+            time.sleep(2)
+          else:raise RuntimeError('persisted sample missing after upgrade')
+          r=requests.get(base+'/prometheus/api/v1/query',headers={'X-Scope-OrgID':'fixture-b'},params={'query':'foundation_fixture','time':ts})
+          assert r.ok and not r.json()['data']['result'],r.text
+          r=requests.get(base+'/api/v1/alerts',headers={'X-Scope-OrgID':'fixture-a'})
+          assert r.ok and 'fixture' in r.text,r.text
+          before={i['metadata']['name']:i['metadata']['uid'] for i in json.load(open('/tmp/pre-pvcs.json'))['items']}
+          after={i['metadata']['name']:i['metadata']['uid'] for i in json.load(open('/tmp/post-pvcs.json'))['items']}
+          assert before and before==after,(before,after)
+          print('Persistence, tenant isolation and stored Alertmanager configuration passed')
+          PY
+          kubectl -n monitoring get pods -o json | python -c 'import json,sys;x=json.load(sys.stdin);imgs=[c["image"] for p in x["items"] for c in p["spec"]["containers"] if "grafana/mimir:" in c["image"]];assert imgs and all("2.17.12@sha256:16eae6cb98dc028e7356370bb58f38b93bb711e2a91c004694836d60d2c2f3fa" in i for i in imgs),imgs; print(imgs)'
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n monitoring get pods,pvc || true
+          kubectl -n monitoring get events --sort-by=.lastTimestamp | tail -40 || true
+          for pod in $(kubectl -n monitoring get pods -o name); do
+            kubectl -n monitoring logs "$pod" --all-containers --tail=15 || true
+          done
