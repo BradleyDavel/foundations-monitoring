@@ -79,7 +79,7 @@ jobs:
             return 1
           }
           cp /tmp/base.yaml /tmp/candidate-base.yaml
-          sed -i 's/tag: 2.4.5/tag: 2.1.0/;s/tag: \'2.4.5\'/tag: \'2.1.0\'/' /tmp/base.yaml
+          python -c "import yaml; p='/tmp/base.yaml'; d=yaml.safe_load(open(p)); d['pyroscope']['image']['tag']='2.1.0'; yaml.safe_dump(d,open(p,'w'))"
           deploy /tmp/old.tgz
           kubectl -n monitoring get sts pyroscope -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -Fx grafana/pyroscope:2.1.0
           pvc_uid=$(kubectl -n monitoring get pvc data-pyroscope-0 -o jsonpath='{.metadata.uid}')
