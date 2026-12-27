@@ -1,0 +1,166 @@
+name: Temporary Tempo upgrade validation
+on:
+  push:
+    branches: [validation/tempo-20261227]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Tools and disposable kind cluster
+        run: |
+          set -eux
+          curl -fsSL https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz | tar xz
+          sudo install linux-amd64/helm /usr/local/bin/helm
+          curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.9.0/helmfile_1.9.0_linux_amd64.tar.gz | tar xz
+          sudo install helmfile /usr/local/bin/helmfile
+          curl -fsSL https://kind.sigs.k8s.io/dl/v0.27.0/kind-linux-amd64 -o /tmp/kind
+          sudo install /tmp/kind /usr/local/bin/kind
+          kind create cluster --wait 5m
+          kubectl create namespace monitoring
+          python -m pip install pyyaml requests boto3
+      - name: Exact Helmfile renders and isolated fixtures
+        run: |
+          set -eux
+          mkdir /tmp/baseline
+          git archive ab79b10f0a44d7dc0b3729134c7ac67a5dc04f6b | tar x -C /tmp/baseline
+          for region in uk us; do
+            for mode in central spoke; do
+              REGION=$region MODE=$mode helmfile template > /tmp/$region-$mode-new.yaml
+              (cd /tmp/baseline; REGION=$region MODE=$mode helmfile template > /tmp/$region-$mode-old.yaml)
+            done
+          done
+          python - <<'PY'
+          import base64, copy, json, time, subprocess, uuid, sys
+          import yaml, requests, boto3
+          from botocore.config import Config
+          def docs(path):
+              return [d for d in yaml.safe_load_all(open(path)) if d and 'kind' in d]
+          def key(d):
+              return d['kind'],d['metadata'].get('namespace','monitoring'),d['metadata']['name']
+          for region in ['uk','us']:
+            for mode in ['central','spoke']:
+              old={key(d):d for d in docs('/tmp/'+region+'-'+mode+'-old.yaml')}
+              new={key(d):d for d in docs('/tmp/'+region+'-'+mode+'-new.yaml')}
+              assert old.keys()==new.keys()
+              changes=[k for k in old if old[k]!=new[k]]
+              if mode=='spoke': assert not changes,changes
+              else:
+                assert changes==[('StatefulSet','monitoring','monitoring-tempo')],changes
+                a=old[changes[0]]['spec']['template']['spec']['containers'][0]
+                b=new[changes[0]]['spec']['template']['spec']['containers'][0]
+                assert a['image'].endswith(':2.9.0'),a
+                assert b['image'].endswith(':2.10.11@sha256:e9b87299373f864bcab2ec24e7c65a02569128587f7db375fd2f6d7a0cd2a745'),b
+                a['image']=b['image']
+                assert old==new
+              print(region,mode,'identities preserved, expected changes only',len(old))
+          for stage in ['old','new']:
+              subset=[d for d in docs('/tmp/uk-central-'+stage+'.yaml') if d['metadata'].get('labels',{}).get('app.kubernetes.io/name')=='tempo']
+              assert {d['kind'] for d in subset}>={'ConfigMap','StatefulSet','Service','ServiceAccount'}
+              for d in subset:
+                if d['kind']=='ConfigMap' and 'tempo.yaml' in d.get('data',{}):
+                  cfg=yaml.safe_load(d['data']['tempo.yaml'])
+                  assert cfg['storage']['trace']['backend']=='s3'
+                  assert cfg['metrics_generator']['storage']['remote_write'][0]['url']=='http://monitoring-mimir-nginx.monitoring.svc.cluster.local/api/v1/push'
+                  cfg['storage']['trace']['s3'].update(endpoint='minio.monitoring.svc.cluster.local:9000',bucket='fixture',region='us-east-1',access_key='fixtureadmin',secret_key='fixturepassword',insecure=True,forcepathstyle=True)
+                  cfg['storage']['trace']['blocklist_poll']='5s'
+                  cfg['ingester'].update(max_block_duration='15s',trace_idle_period='5s',flush_check_period='5s',complete_block_timeout='1s')
+                  cfg['metrics_generator']['storage']['remote_write'][0]['url']='http://monitoring-mimir-nginx.monitoring.svc.cluster.local:9090/api/v1/write'
+                  cfg['usage_report']['reporting_enabled']=False
+                  d['data']['tempo.yaml']=yaml.safe_dump(cfg)
+                if d['kind']=='StatefulSet':
+                  for pvc in d['spec']['volumeClaimTemplates']: pvc['spec']['storageClassName']='standard'
+                if d['kind']=='ServiceAccount':
+                  d['metadata'].pop('annotations',None)
+              yaml.safe_dump_all(subset,open('/tmp/tempo-'+stage+'.yaml','w'))
+          
+          PY
+          cat > /tmp/probe.py <<'PY'
+          import json, time, sys, uuid, requests, boto3
+          from botocore.config import Config
+          from pathlib import Path
+          s3=boto3.client('s3',endpoint_url='http://localhost:19000',aws_access_key_id='fixtureadmin',aws_secret_access_key='fixturepassword',region_name='us-east-1',config=Config(s3={'addressing_style':'path'}))
+          def retry(fn,seconds=180):
+            deadline=time.time()+seconds
+            while time.time()<deadline:
+              try:
+                value=fn()
+                if value:return value
+              except Exception as ex: print(str(ex)[:180],flush=True)
+              time.sleep(5)
+            raise AssertionError('condition timed out')
+          if sys.argv[1]=='bucket':
+            retry(lambda:s3.list_buckets())
+            s3.create_bucket(Bucket='fixture')
+            sys.exit(0)
+          stage=sys.argv[1]
+          traceid=uuid.uuid4().hex
+          spanid=uuid.uuid4().hex[:16]
+          now=time.time_ns()
+          svc='tempo-fixture-'+stage
+          attr=lambda k,v:{'key':k,'value':{'stringValue':v}}
+          payload={'resourceSpans':[{'resource':{'attributes':[attr('service.name',svc),attr('cluster','kind'),attr('env','test')]},'scopeSpans':[{'scope':{'name':'fixture'},'spans':[{'traceId':traceid,'spanId':spanid,'name':'fixture-operation','kind':2,'startTimeUnixNano':str(now-10000000),'endTimeUnixNano':str(now),'attributes':[attr('http.request.method','GET'),attr('http.route','/fixture')],'status':{'code':1}}]}]}]}
+          def query_trace(t):
+            r=requests.get('http://localhost:13200/api/traces/'+t,timeout=10)
+            return r.status_code==200 and t.lower() in r.text.lower()
+          def remote_metric(service):
+            q='traces_spanmetrics_calls_total{service="'+service+'"}'
+            r=requests.get('http://localhost:19090/api/v1/query',params={'query':q},timeout=10)
+            return bool(r.json()['data']['result'])
+          retry(lambda:requests.get('http://localhost:13200/ready',timeout=5).status_code==200)
+          if stage=='new':
+            old=Path('/tmp/old-trace').read_text()
+            retry(lambda:query_trace(old))
+            print('old trace readable after upgrade',old,flush=True)
+          r=requests.post('http://localhost:14318/v1/traces',json=payload,timeout=20)
+          r.raise_for_status()
+          retry(lambda:query_trace(traceid))
+          retry(lambda:remote_metric(svc))
+          print('trace ingestion/query and span metrics remote write verified',stage,traceid,flush=True)
+          keys=lambda:[x['Key'] for x in s3.list_objects_v2(Bucket='fixture',Prefix='tempotraces').get('Contents',[]) if x['Key'].endswith('/meta.json')]
+          if stage=='old':
+            retry(keys,240)
+            Path('/tmp/old-trace').write_text(traceid)
+            Path('/tmp/old-s3-keys').write_text(json.dumps(keys()))
+          else:
+            oldkeys=set(json.loads(Path('/tmp/old-s3-keys').read_text()))
+            retry(lambda:set(keys())-oldkeys,240)
+          print('S3 persisted blocks',keys(),flush=True)
+          
+          PY
+          kubectl -n monitoring create deployment minio --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- server /data
+          kubectl -n monitoring set env deployment/minio MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword
+          kubectl -n monitoring expose deployment/minio --port=9000
+          kubectl -n monitoring create deployment monitoring-mimir-nginx --image=prom/prometheus:v3.5.0 -- --config.file=/etc/prometheus/prometheus.yml --web.enable-remote-write-receiver
+          kubectl -n monitoring expose deployment monitoring-mimir-nginx --port=9090
+          kubectl -n monitoring rollout status deployment/minio --timeout=5m
+          kubectl -n monitoring rollout status deployment/monitoring-mimir-nginx --timeout=5m
+          kubectl -n monitoring port-forward svc/minio 19000:9000 >/tmp/minio-pf 2>&1 &
+          python /tmp/probe.py bucket
+          kubectl -n monitoring apply -f /tmp/tempo-old.yaml
+          kubectl -n monitoring rollout status statefulset/monitoring-tempo --timeout=8m
+          kubectl -n monitoring get pvc -o jsonpath='{.items[0].metadata.uid}' >/tmp/pvc-uid
+          kubectl -n monitoring port-forward svc/monitoring-tempo 13200:3200 14318:4318 >/tmp/tempo-pf 2>&1 &
+          kubectl -n monitoring port-forward svc/monitoring-mimir-nginx 19090:9090 >/tmp/prom-pf 2>&1 &
+          python /tmp/probe.py old
+          pkill -f 'kubectl -n monitoring port-forward svc/monitoring-tempo' || true
+          kubectl -n monitoring apply -f /tmp/tempo-new.yaml
+          kubectl -n monitoring rollout status statefulset/monitoring-tempo --timeout=8m
+          test "$(cat /tmp/pvc-uid)" = "$(kubectl -n monitoring get pvc -o jsonpath='{.items[0].metadata.uid}')"
+          kubectl -n monitoring port-forward svc/monitoring-tempo 13200:3200 14318:4318 >/tmp/tempo-pf-upgrade 2>&1 &
+          python /tmp/probe.py new
+          kubectl -n monitoring get sts monitoring-tempo -o jsonpath='{.spec.template.spec.containers[0].image}' | grep -F '2.10.11@sha256:e9b87299373f864bcab2ec24e7c65a02569128587f7db375fd2f6d7a0cd2a745'
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n monitoring get pods,pvc,svc
+          kubectl -n monitoring logs sts/monitoring-tempo --tail=120 || true
+          kubectl -n monitoring logs deployment/minio --tail=60 || true
+          kubectl -n monitoring logs deployment/monitoring-mimir-nginx --tail=60 || true
+          cat /tmp/*-pf* || true
