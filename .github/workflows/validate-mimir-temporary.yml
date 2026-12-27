@@ -56,7 +56,7 @@ jobs:
             merge(cfg,reg)
             cfg['serviceAccount']['annotations']={}
             cfg['alertmanager']={'zoneAwareReplication':{'enabled':False}}
-            s={'endpoint':'fixture-s3.monitoring.svc.cluster.local:9000','region':'us-east-1','bucket_name':'fixture','access_key_id':'fixtureadmin','secret_access_key':'fixturepassword','insecure':True}
+            s={'endpoint':'fixture-s3.monitoring.svc.cluster.local:5000','region':'us-east-1','bucket_name':'fixture','access_key_id':'fixtureadmin','secret_access_key':'fixturepassword','insecure':True}
             c=cfg['mimir']['structuredConfig']
             c['common']['storage']['s3']=s
             for k in ['blocks_storage','ruler_storage','alertmanager_storage']:
@@ -69,11 +69,10 @@ jobs:
       - name: Synthetic S3
         run: |
           set -eux
-          kubectl -n monitoring create deployment fixture-s3 --image=quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z -- minio server /data
-          kubectl -n monitoring set env deployment/fixture-s3 MINIO_ROOT_USER=fixtureadmin MINIO_ROOT_PASSWORD=fixturepassword
-          kubectl -n monitoring expose deployment fixture-s3 --port=9000
+          kubectl -n monitoring create deployment fixture-s3 --image=motoserver/moto:5.1.19
+          kubectl -n monitoring expose deployment fixture-s3 --port=5000
           kubectl -n monitoring rollout status deployment/fixture-s3 --timeout=5m
-          kubectl -n monitoring port-forward svc/fixture-s3 19000:9000 >/tmp/s3port.log 2>&1 &
+          kubectl -n monitoring port-forward svc/fixture-s3 19000:5000 >/tmp/s3port.log 2>&1 &
           python - <<'PY'
           import boto3,time
           s=boto3.client('s3',endpoint_url='http://localhost:19000',aws_access_key_id='fixtureadmin',aws_secret_access_key='fixturepassword',region_name='us-east-1')
